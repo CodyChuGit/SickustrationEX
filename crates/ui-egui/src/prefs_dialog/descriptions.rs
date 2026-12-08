@@ -419,6 +419,15 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
         "touchGestures",
         "A two-finger tap on the canvas undoes, or switches between selection and drawing tools in the Touch workspace, and a three-finger tap redoes; neither works in Presentation Mode.",
     ),
+    (
+        "aiRedrawServer",
+        "The address of the server that runs the image-to-SVG model for Object › Image Trace › AI Redraw, up to /v1, such as vLLM serving Unlimited-SVG on a computer with an NVIDIA graphics card.",
+    ),
+    ("aiRedrawModel", "The name the server gives the image-to-SVG model, as its --served-model-name sets it."),
+    (
+        "aiRedrawCreativity",
+        "How freely the model draws: 0 redraws logos, diagrams and charts most faithfully, and about 0.6 suits photos and painted scenes.",
+    ),
 ];
 
 /// The sentence that describes the setting `key`, in English, or `None` when it has none yet.

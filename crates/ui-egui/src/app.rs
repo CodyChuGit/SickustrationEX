@@ -254,6 +254,7 @@ impl VectorcraftApp {
             plugin_runs: Default::default(),
             placing: Default::default(),
             trace_runs: Default::default(),
+            ai_redraw_runs: Default::default(),
             concept_runs: Default::default(),
             retype_runs: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +435,7 @@ impl VectorcraftApp {
         opening::poll(self);
         plugin_runs::poll(self);
         trace_runs::poll(self);
+        crate::ai_redraw_runs::poll(self);
         crate::panels::concept_vector::poll(self);
         placing::poll(self);
         retype_runs::poll(self);

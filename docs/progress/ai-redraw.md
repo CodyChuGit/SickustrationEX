@@ -1,0 +1,1 @@
+- AI Redraw (Object › Image Trace › AI Redraw, `imageTrace.aiRedraw`): an image redrawn as editable vector art by the Unlimited-SVG image-to-SVG model on an OpenAI-compatible server, off the UI thread with progress and Cancel; Preferences › AI Redraw; `scripts/ai-redraw-server.sh`. See docs/ai-redraw.md.

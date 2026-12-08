@@ -44,7 +44,7 @@ use shape_builder::{sb_copy_region, sb_merge, sb_regions};
 pub use trace::{
     TRACE_PRESET_EXTS, TRACE_PRESET_FORMAT, TRACE_PRESET_MAX_BYTES, TracePreset, TracePresetChange, TraceRun, Traced, image_trace_target,
 };
-pub(crate) use trace::{TracePresetChanges, is_seam_fills, is_trace_group, is_trace_source};
+pub(crate) use trace::{TracePresetChanges, is_seam_fills, is_trace_group, is_trace_source, target_image};
 use trace::{
     trace_expand, trace_make, trace_presets_delete, trace_presets_export, trace_presets_import, trace_presets_save, trace_release, trace_set_view,
 };

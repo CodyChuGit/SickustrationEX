@@ -8325,6 +8325,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vectorcraft-airedraw"
+version = "0.25.3"
+dependencies = [
+ "image",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
+ "vectorcraft-trace",
+]
+
+[[package]]
 name = "vectorcraft-apischema"
 version = "0.25.3"
 dependencies = [
@@ -8517,6 +8528,7 @@ dependencies = [
  "tiff",
  "unicode-normalization",
  "vectorcraft-affinity",
+ "vectorcraft-airedraw",
  "vectorcraft-apischema",
  "vectorcraft-brush",
  "vectorcraft-cad",

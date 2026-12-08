@@ -67,6 +67,7 @@ pub const PREF_CATEGORIES: &[&str] = &[
     "Clipboard Handling",
     "Appearance of Black",
     "Devices",
+    "AI Redraw",
 ];
 
 /// Every unit as (`Unit::key`, `Unit::label`).
@@ -444,6 +445,10 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     // Devices
     p!("touchWorkspace", "Devices", "", "Enable Touch Workspace", bool),
     p!("touchGestures", "Devices", "", "Enable Touch Gestures", bool),
+    // AI Redraw
+    p!("aiRedrawServer", "AI Redraw", "", "Model Server", text),
+    p!("aiRedrawModel", "AI Redraw", "", "Model Name", text),
+    p!("aiRedrawCreativity", "AI Redraw", "", "Creativity", num(0.0, 1.0, "")),
     // Graphic Styles panel menu
     p!("overrideCharColor", "Type", "Graphic Styles", "Override Character Color", bool),
     // Object → Pattern → Tile Edge Color

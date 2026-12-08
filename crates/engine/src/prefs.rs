@@ -225,6 +225,15 @@ pub struct Prefs {
     /// Type › Options › Additional Fonts Folder: a folder (read with its subfolders) whose fonts
     /// are listed and used as if installed (#683); empty for none.
     pub fonts_folder: String,
+    // AI Redraw
+    /// AI Redraw › Model Server: the OpenAI-compatible API (up to `/v1`) serving the image-to-SVG
+    /// model, such as vLLM serving Unlimited-SVG on a GPU computer ([`vectorcraft_airedraw`]).
+    pub ai_redraw_server: String,
+    /// AI Redraw › Model Name: the name the server serves the model under.
+    pub ai_redraw_model: String,
+    /// AI Redraw › Creativity: the sampling temperature, 0 for logos, diagrams and charts, about
+    /// 0.6 for photos.
+    pub ai_redraw_creativity: f64,
     // Plug-ins & Scratch Disks
     pub plugins_folder: String,
     /// Plug-in Instruction Budget: the instructions each object filter run gets, from
@@ -681,6 +690,9 @@ impl Default for Prefs {
             hyphenation_language: s("en-US"),
             hyphenation_exceptions: String::new(),
             fonts_folder: String::new(),
+            ai_redraw_server: s(vectorcraft_airedraw::DEFAULT_SERVER),
+            ai_redraw_model: s(vectorcraft_airedraw::DEFAULT_MODEL),
+            ai_redraw_creativity: 0.0,
             plugins_folder: String::new(),
             plugin_instruction_budget: PluginBudget::Normal,
             scratch_primary: s("Startup"),

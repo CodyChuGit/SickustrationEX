@@ -776,7 +776,7 @@ pub fn image_trace_target(s: &Session, p: &Value) -> Result<NodeId> {
     target_image(s, "imageTrace.make", p).map(|(target, _)| target)
 }
 
-fn target_image(s: &Session, c: &str, p: &Value) -> Result<(NodeId, Box<ImageObject>)> {
+pub(crate) fn target_image(s: &Session, c: &str, p: &Value) -> Result<(NodeId, Box<ImageObject>)> {
     let roots = root_ids(s, p)?;
     let d = &s.doc()?.doc;
     // The source image an Image Trace object keeps is traced through that object, so it is never

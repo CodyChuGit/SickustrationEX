@@ -140,6 +140,13 @@ pub fn invoke(app: &mut VectorcraftApp, id: &str, p: Value) {
         }
         return;
     }
+    // AI Redraw waits for its model server off the UI thread.
+    if id == crate::ai_redraw_runs::COMMAND {
+        if let Err(e) = crate::ai_redraw_runs::start(app, p) {
+            app.status(e);
+        }
+        return;
+    }
     // Retype and Find Matching Fonts read the installed fonts off the UI thread, with their
     // progress; Find more font matches lists what the last search found at once, and before any
     // search it is a new one.

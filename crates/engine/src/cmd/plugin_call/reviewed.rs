@@ -769,7 +769,8 @@ pub(super) const ALLOWED: &[&str] = &[
 /// preferences, a tool's options, a drag's state or the font names the whole app knows, list the
 /// fonts installed on the system as `text.fontList` does, run plug-ins again, read a file and
 /// report where it is on disk, edit text once per match with no limit on the matches in one call,
-/// or hand an image to a Concept to Vector provider and its results.
+/// hand an image to a Concept to Vector provider and its results, or send an image to
+/// the AI Redraw model server over the network.
 pub(super) const DENIED: &[&str] = &[
     "addon.cleanup.splitText",
     "addon.pathtools.movePointsTogether",
@@ -784,6 +785,7 @@ pub(super) const DENIED: &[&str] = &[
     "conceptVector.results",
     "effect.refreshDeferred",
     "graphicStyle.setOptions",
+    "imageTrace.aiRedraw",
     "object.blend.createSpine",
     "object.blend.options",
     "object.liquify",

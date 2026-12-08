@@ -65,6 +65,7 @@ mod original_editor;
 pub mod os_window;
 #[doc(hidden)]
 pub use original_editor::Choice as OriginalEditorChoice;
+pub mod ai_redraw_runs;
 mod page_glyphs;
 mod paint_preview;
 pub mod palette;
@@ -268,6 +269,8 @@ pub struct VectorcraftApp {
     pub placing: placing::Placing,
     /// Image Traces running off the UI thread ([`trace_runs`]).
     pub trace_runs: trace_runs::TraceRuns,
+    /// AI Redraws waiting for the model server off the UI thread ([`ai_redraw_runs`]).
+    pub ai_redraw_runs: ai_redraw_runs::AiRedrawRuns,
     /// The Concept to Vector panel's settings and its run off the UI thread ([`panels::concept_vector`]).
     pub concept_runs: panels::concept_vector::ConceptRuns,
     /// Retype's search of the installed fonts, off the UI thread ([`retype_runs`]).

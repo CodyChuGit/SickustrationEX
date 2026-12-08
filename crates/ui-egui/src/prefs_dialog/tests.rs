@@ -1225,6 +1225,7 @@ fn every_setting_from_general_to_devices_has_one_description() {
         "Clipboard Handling",
         "Appearance of Black",
         "Devices",
+        "AI Redraw",
     ];
     for s in PREF_SPECS.iter().filter(|s| categories.contains(&s.category)) {
         match descriptions::DESCRIPTIONS.iter().filter(|(k, _)| *k == s.key).count() {

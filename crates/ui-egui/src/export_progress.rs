@@ -52,6 +52,7 @@ fn first(app: &VectorcraftApp) -> Option<Shown> {
     crate::background::shown(app)
         .or_else(|| crate::plugin_runs::shown(app))
         .or_else(|| crate::trace_runs::shown(app))
+        .or_else(|| crate::ai_redraw_runs::shown(app))
         .or_else(|| crate::opening::shown(app))
         .or_else(|| crate::placing::shown(app))
         .or_else(|| crate::retype_runs::shown(app))

@@ -2,6 +2,7 @@
 
 pub mod actionset;
 mod addons;
+mod airedraw;
 mod apiref;
 pub(crate) mod appearance;
 pub mod arrowheads;
@@ -399,6 +400,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(docsetup::specs());
         v.extend(newdoc::specs());
         v.extend(place::specs());
+        v.extend(airedraw::specs());
         v.extend(links::specs());
         v.extend(linkfiles::specs());
         v.extend(pdfcmds::specs());
@@ -882,8 +884,9 @@ pub(crate) fn unique_name_from(base: &str, next: &mut std::collections::HashMap<
 pub(crate) const MAX_IMPORTED_PRESETS: usize = 1000;
 
 pub(crate) use addons::{DecodedImages, refresh_color_masks};
-/// Packaging Tools' blanks and the objects their print leaves out, for the Fold Preview window.
 pub use addons::{FoldAngles, fold_source, print_hidden, selection_fold_angles, selection_fold_lines};
+/// Packaging Tools' blanks and the objects their print leaves out, for the Fold Preview window.
+pub use airedraw::AiRedrawJob;
 pub use colorcmds::{Backdrop, contrast_measure, contrast_pick_backdrop};
 /// Document Info's category titles, the Objects category's count labels, and how its image rows
 /// write a resolution and a number of bytes.

@@ -1,0 +1,20 @@
+[package]
+name = "vectorcraft-airedraw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SickustrationEX AI Redraw: an image redrawn as editable SVG by an image-to-SVG model (Unlimited-SVG) served over an OpenAI-compatible API"
+
+[lints]
+workspace = true
+
+[features]
+# The HTTP client that asks the model server. Off on the web build, which has no sockets.
+net = ["dep:ureq"]
+
+[dependencies]
+vectorcraft-trace = { workspace = true }
+image = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }

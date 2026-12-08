@@ -240,6 +240,7 @@ pub fn cancel_all(app: &mut VectorcraftApp) -> Value {
         r.token.cancel();
         n += 1;
     }
+    n += crate::ai_redraw_runs::cancel_all(app);
     json!({ "cancelled": n })
 }
 
@@ -251,17 +252,18 @@ pub fn hide_all(app: &mut VectorcraftApp) -> Value {
         r.hidden = true;
         n += 1;
     }
+    n += crate::ai_redraw_runs::hide_all(app);
     json!({ "hidden": n })
 }
 
 /// Is a trace running that hasn't been cancelled?
 pub fn any_running(app: &VectorcraftApp) -> bool {
-    app.trace_runs.running.iter().any(|r| !r.token.is_cancelled())
+    app.trace_runs.running.iter().any(|r| !r.token.is_cancelled()) || crate::ai_redraw_runs::any_running(app)
 }
 
 /// Is a trace running that the progress window shows?
 pub fn any_shown(app: &VectorcraftApp) -> bool {
-    app.trace_runs.running.iter().any(Running::shown)
+    app.trace_runs.running.iter().any(Running::shown) || crate::ai_redraw_runs::any_shown(app)
 }
 
 /// The progress window of the first trace it shows; `export_progress::show` decides when it

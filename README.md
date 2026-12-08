@@ -1,3 +1,50 @@
+<h1 align="center">SickustrationEX</h1>
+
+<p align="center">
+  <b>The vector illustration app with an AI that redraws your images as real, editable vector art.</b><br>
+  VectorCraft's full Rust vector editor, plus Baidu's <a href="https://huggingface.co/baidu/Unlimited-SVG">Unlimited-SVG</a> image-to-SVG model,
+  running on your own NVIDIA GPU.
+</p>
+
+<p align="center">
+  <img alt="Built on VectorCraft" src="https://img.shields.io/badge/built%20on-VectorCraft-e8573f?style=flat-square">
+  <img alt="AI: Unlimited-SVG" src="https://img.shields.io/badge/AI-Unlimited--SVG%203B-2f7bf5?style=flat-square">
+  <img alt="Model runs on NVIDIA RTX" src="https://img.shields.io/badge/model%20on-NVIDIA%20RTX-76b900?style=flat-square&logo=nvidia&logoColor=white">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
+</p>
+
+## ⚡ What's new in SickustrationEX
+
+**AI Redraw** (Object › Image Trace › AI Redraw). Select a placed image and the model *redraws* it:
+it writes the SVG a designer might have drawn, with clean shapes, strokes, gradients and text, and
+the result lands lined up with the image as one group of ordinary editable objects, in one undo step.
+
+| | Image Trace (VectorCraft) | AI Redraw (SickustrationEX) |
+|---|---|---|
+| How | Follows the image's colour edges | A 3B vision-language model writes the SVG |
+| Speed | Instant, on any computer | Seconds to minutes, on an NVIDIA GPU server |
+| Best for | Photos, posterized looks, exact edges | Logos, icons, diagrams, charts, UI, illustrations |
+| Output | Paths per colour | Structured art: shapes, strokes, gradients, text |
+
+- Runs off the UI thread: the status bar and progress window show the SVG as it streams in, with Cancel and Continue in Background.
+- Edit › Preferences › AI Redraw sets the model server, model name and Creativity (0 for logos, about 0.6 for photos).
+- Agents get it too: `imageTrace.aiRedraw` over MCP, the control channel, scripts and the CLI.
+
+### Start the model server (once)
+
+On a Linux computer with an NVIDIA RTX card (30-series or newer) and [`uv`](https://docs.astral.sh/uv/):
+
+```sh
+HOST=0.0.0.0 scripts/ai-redraw-server.sh    # serves Unlimited-SVG with vLLM on port 10000
+```
+
+Then point **Preferences › AI Redraw › Model Server** at `http://<that computer>:10000/v1`. Full
+details, security notes and limits: [docs/ai-redraw.md](docs/ai-redraw.md).
+
+---
+
+<p align="center"><sub>SickustrationEX is built on VectorCraft by the ArtCraft team. Everything below is VectorCraft's own README.</sub></p>
+
 <p align="center">
   <a href="https://getartcraft.com/">
     <picture>
@@ -12,7 +59,7 @@
   <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.vectorcraft.png" width="128" height="128" alt="VectorCraft icon: an engraved dragon on a red tile">
 </p>
 
-<h1 align="center">VectorCraft</h1>
+<h2 align="center">VectorCraft</h2>
 
 <p align="center">
   <b>Vector illustration; an open-source, modern vector art application, built in pure Rust.</b>

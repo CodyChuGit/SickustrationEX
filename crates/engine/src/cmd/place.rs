@@ -1488,3 +1488,16 @@ pub(crate) fn image_info(s: &mut Session, p: &Value) -> Result<Value> {
         "height": size.height(),
     }))
 }
+
+/// AI Redraw ([`super::airedraw`]): the SVG `svg` read as `file.place` reads one with `crop:
+/// "crop"`, built into `d` as one group clipped to its frame, with the frame (its natural box) and
+/// the warnings of the read. The group is at the SVG's own size; the caller moves it into place.
+pub(crate) fn svg_art(d: &mut Document, svg: &str, cmd: &str) -> Result<(Node, Rect, Vec<String>)> {
+    let p = serde_json::json!({ "name": "AI Redraw.svg", "dataBase64": vectorcraft_airedraw::base64(svg.as_bytes()), "crop": "crop" });
+    let l = load(&p, cmd, None, false)?;
+    if !matches!(l.art, Art::Vector { .. }) {
+        return Err(bad(cmd, "the model's answer is not vector art"));
+    }
+    let (natural, warnings) = (l.natural, l.warnings.clone());
+    Ok((build(d, l, None)?, natural, warnings))
+}
