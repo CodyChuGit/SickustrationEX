@@ -46,6 +46,8 @@ pub enum Error {
     Server { server: String, message: String },
     #[error("cancelled")]
     Cancelled,
+    #[error("built-in AI Redraw engine: {0}")]
+    Native(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -364,6 +366,9 @@ pub fn ask(server: &Server, png: &[u8], progress: &dyn Fn(usize) -> bool) -> Res
     }
     Ok(out)
 }
+
+#[cfg(feature = "native")]
+pub mod native;
 
 #[cfg(test)]
 mod tests;

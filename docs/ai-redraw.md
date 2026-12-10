@@ -23,6 +23,42 @@ logos, icons, diagrams, charts, UI and illustrations.
    **AI Redraw**, clipped to the image's box, in place of the image: one undo step brings it back.
    With `keepImage: true` the redraw goes above the image instead.
 
+## Two engines
+
+| Engine | Where the model runs | Needs |
+|---|---|---|
+| **Model Server** (default) | A vLLM or SGLang server, on this computer or another | An NVIDIA GPU on the server; `scripts/ai-redraw-server.sh` sets it up |
+| **Built In** | Inside SickustrationEX, in Rust (Candle), no Python | A build with `ai-native-cuda` (NVIDIA), `ai-native-metal` (Apple Silicon) or `ai-native` (CPU, slow), and the model downloaded |
+
+Pick one in **Preferences › AI Redraw › Engine**, or per call with `engine`.
+
+### The built-in engine
+
+Unlimited-SVG is a fine-tune of DeepSeek-OCR with the same architecture and weight names, so the
+built-in engine runs it on the DeepSeek-OCR Candle port of
+[deepseek-ocr.rs](https://github.com/TimmyOVO/deepseek-ocr.rs) (Apache-2.0, pinned), at the model
+card's settings: one 2048 × 2048 view, no tiles, up to 30,000 tokens.
+
+```sh
+hf download baidu/Unlimited-SVG                                   # about 6.7 GB, into the Hugging Face cache
+cargo run --release -p vectorcraft --features ai-native-metal     # Apple Silicon Mac
+cargo run --release -p vectorcraft --features ai-native-cuda      # NVIDIA GPU (CUDA toolkit installed)
+```
+
+It finds the newest snapshot in the Hugging Face cache, or the folder in **Model Folder**. The
+model loads on the first redraw (it stays loaded for the next) and takes about 7 GB of GPU memory,
+plus room for its answer; on a Mac it shares the unified memory, so 16 GB or more is best. It
+computes in BF16 on CUDA, F16 on Metal and F32 on the CPU. Cancel discards the answer, but the
+model finishes it first: the engine can't stop mid-answer yet.
+
+To check a downloaded model end to end:
+
+```sh
+UNLIMITED_SVG_DIR=~/.cache/huggingface/hub/models--baidu--Unlimited-SVG/snapshots/<rev> \
+UNLIMITED_SVG_IMAGE=logo.png UNLIMITED_SVG_OUT=logo.svg \
+cargo test --release -p vectorcraft-airedraw --features native-metal,net -- the_model_redraws
+```
+
 ## Run the model server
 
 Unlimited-SVG needs an NVIDIA GPU that does BF16 (RTX 30-series or newer) on x86-64 Linux; it does
@@ -49,7 +85,9 @@ SickustrationEX (sent as a bearer token; never stored in documents, preferences 
 
 | Key | Setting | Default |
 |---|---|---|
+| `aiRedrawEngine` | Engine: `server` or `builtIn` | `server` |
 | `aiRedrawServer` | Model Server: the API up to `/v1` | `http://127.0.0.1:10000/v1` |
+| `aiRedrawModelFolder` | Model Folder for the built-in engine; empty: the Hugging Face cache | empty |
 | `aiRedrawModel` | Model Name: the server's `--served-model-name` | `Unlimited-SVG` |
 | `aiRedrawCreativity` | Creativity: the sampling temperature, 0–1 | `0` |
 

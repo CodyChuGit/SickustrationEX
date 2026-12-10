@@ -11,6 +11,13 @@ workspace = true
 [features]
 # The HTTP client that asks the model server. Off on the web build, which has no sockets.
 net = ["dep:ureq"]
+# The built-in engine: Unlimited-SVG run in this process on the DeepSeek-OCR Candle stack of
+# deepseek-ocr.rs (Apache-2.0). Off by default: it adds Candle and the tokenizer to the build.
+native = ["dep:candle-core", "dep:tokenizers", "dep:deepseek-ocr-core", "dep:deepseek-ocr-infer-deepseek"]
+# The built-in engine on an NVIDIA GPU (needs the CUDA toolkit to build).
+native-cuda = ["native", "candle-core/cuda", "deepseek-ocr-infer-deepseek/cuda", "deepseek-ocr-core/cuda"]
+# The built-in engine on an Apple Silicon GPU.
+native-metal = ["native", "candle-core/metal", "deepseek-ocr-infer-deepseek/metal", "deepseek-ocr-core/metal"]
 
 [dependencies]
 vectorcraft-trace = { workspace = true }
@@ -18,3 +25,8 @@ image = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }
+candle-core = { version = "0.9", default-features = false, optional = true }
+tokenizers = { version = "0.22", optional = true }
+# Pinned: the DeepSeek-OCR model code the built-in engine runs (Apache-2.0).
+deepseek-ocr-core = { git = "https://github.com/TimmyOVO/deepseek-ocr.rs", rev = "02b933df24f5658d10b37dd48c9c354d95c530c3", optional = true }
+deepseek-ocr-infer-deepseek = { git = "https://github.com/TimmyOVO/deepseek-ocr.rs", rev = "02b933df24f5658d10b37dd48c9c354d95c530c3", optional = true }

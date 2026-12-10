@@ -106,6 +106,8 @@ pub const GPU_PREFERENCES: &[(&str, &str)] =
 /// (#2028, #4967).
 const LINUX_DISPLAY_SERVERS: &[(&str, &str)] =
     &[("automatic", "Automatic"), ("x11", "X11 (XWayland)"), ("x11WithPen", "X11 (XWayland) When a Pen Is Attached")];
+/// AI Redraw › Engine (`aiRedrawEngine`): where the image-to-SVG model runs.
+const AI_REDRAW_ENGINES: &[(&str, &str)] = &[("server", "Model Server"), ("builtIn", "Built In (This Computer)")];
 const BLACK: &[(&str, &str)] = &[("accurate", "Display All Blacks Accurately"), ("rich", "Display All Blacks as Rich Black")];
 const BLACK_OUT: &[(&str, &str)] = &[("accurate", "Output All Blacks Accurately"), ("rich", "Output All Blacks as Rich Black")];
 
@@ -446,7 +448,9 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     p!("touchWorkspace", "Devices", "", "Enable Touch Workspace", bool),
     p!("touchGestures", "Devices", "", "Enable Touch Gestures", bool),
     // AI Redraw
+    p!("aiRedrawEngine", "AI Redraw", "", "Engine", choice(AI_REDRAW_ENGINES)),
     p!("aiRedrawServer", "AI Redraw", "", "Model Server", text),
+    p!("aiRedrawModelFolder", "AI Redraw", "", "Model Folder", text),
     p!("aiRedrawModel", "AI Redraw", "", "Model Name", text),
     p!("aiRedrawCreativity", "AI Redraw", "", "Creativity", num(0.0, 1.0, "")),
     // Graphic Styles panel menu
@@ -651,13 +655,15 @@ impl Prefs {
         Ok(())
     }
 
-    /// The folders the app reads (fonts, plug-ins) or writes (Data Recovery copies, the Templates
+    /// The folders the app reads (fonts, plug-ins, the AI Redraw model) or writes (Data Recovery copies, the Templates
     /// folder it makes for its dialogs) on its own, with the access each needs.
-    fn folders_mut(&mut self) -> [(&mut String, &'static [crate::file_access::Access]); 4] {
+    fn folders_mut(&mut self) -> [(&mut String, &'static [crate::file_access::Access]); 5] {
         use crate::file_access::Access;
         [
             (&mut self.fonts_folder, &[Access::Read][..]),
             (&mut self.plugins_folder, &[Access::Read][..]),
+            // AI Redraw's built-in engine loads the model it holds.
+            (&mut self.ai_redraw_model_folder, &[Access::Read][..]),
             // Data Recovery lists and restores what is in its folder too.
             (&mut self.recovery_folder, &[Access::Write, Access::Read][..]),
             (&mut self.templates_folder, &[Access::Write][..]),

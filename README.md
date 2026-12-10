@@ -28,6 +28,7 @@ the result lands lined up with the image as one group of ordinary editable objec
 
 - Runs off the UI thread: the status bar and progress window show the SVG as it streams in, with Cancel and Continue in Background.
 - Edit › Preferences › AI Redraw sets the model server, model name and Creativity (0 for logos, about 0.6 for photos).
+- **Two engines**: a model server (vLLM on your GPU box), or **built in**, the model running inside the app in Rust with no Python, on an NVIDIA GPU or an Apple Silicon Mac (`--features ai-native-cuda` / `ai-native-metal`).
 - Agents get it too: `imageTrace.aiRedraw` over MCP, the control channel, scripts and the CLI.
 
 ### Start the model server (once)

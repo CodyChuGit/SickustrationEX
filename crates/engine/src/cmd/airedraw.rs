@@ -27,18 +27,60 @@ pub fn specs() -> Vec<CommandSpec> {
         "AI Redraw",
         ["Object", "Image Trace"],
         None,
-        "{id?: image or Image Trace group (default: selection), svg?: text (the model's answer or any SVG; skips the server: the app passes the answer it asked for on a thread of its own), keepImage?: false (true: the redraw is placed above the image, which stays; false: it takes the image's place), server?: the OpenAI-compatible API up to /v1 (default: Preferences › AI Redraw › Model Server), model?: served model name (default: Model Name), creativity?: 0-1 sampling temperature (default: Creativity; 0 for logos, diagrams and charts, about 0.6 for photos)} redraw the image as editable vector art with the image-to-SVG model (Unlimited-SVG): its SVG lands as one group named AI Redraw, clipped to the image's box and lined up with it, in one undo step. The server's bearer token, if it needs one, is read from the VECTORCRAFT_AI_REDRAW_KEY environment variable, never from params. Without svg the command waits for the server (minutes for complex art) → {id, framing: \"canvas\" (the model drew on its padded square canvas, cut to the image's part) | \"picture\" (in the image's proportions) | \"fitted\" (neither: fitted into the image's box, aspect kept), characters (the length of the SVG), warnings}",
+        "{id?: image or Image Trace group (default: selection), svg?: text (the model's answer or any SVG; skips the server: the app passes the answer it asked for on a thread of its own), keepImage?: false (true: the redraw is placed above the image, which stays; false: it takes the image's place), engine?: \"server\" (ask the model server) | \"builtIn\" (run the model in this process, in a build with the ai-native features, from Preferences › AI Redraw › Model Folder or the Hugging Face cache; default: Preferences › AI Redraw › Engine), server?: the OpenAI-compatible API up to /v1 (default: Preferences › AI Redraw › Model Server), model?: served model name (default: Model Name), creativity?: 0-1 sampling temperature (default: Creativity; 0 for logos, diagrams and charts, about 0.6 for photos)} redraw the image as editable vector art with the image-to-SVG model (Unlimited-SVG): its SVG lands as one group named AI Redraw, clipped to the image's box and lined up with it, in one undo step. The server's bearer token, if it needs one, is read from the VECTORCRAFT_AI_REDRAW_KEY environment variable, never from params. Without svg the command waits for the model (minutes for complex art) → {id, framing: \"canvas\" (the model drew on its padded square canvas, cut to the image's part) | \"picture\" (in the image's proportions) | \"fitted\" (neither: fitted into the image's box, aspect kept), characters (the length of the SVG), warnings}",
         has_doc,
         ai_redraw
     )]
 }
 
-/// The model server `p` names, else the preferences'.
-fn server(s: &Session, p: &Value) -> Result<ai::Server> {
+/// Where the model runs for one redraw.
+enum Engine {
+    Server(ai::Server),
+    /// In this process, from the model folder, at a creativity.
+    #[cfg_attr(not(feature = "ai-native"), allow(dead_code))]
+    BuiltIn(std::path::PathBuf, f64),
+}
+
+/// The engine `p` names, else the preferences': a model server, or the built-in engine with the
+/// model it finds.
+fn engine(s: &Session, p: &Value) -> Result<Engine> {
     let creativity = match p.get("creativity") {
         None => s.prefs.ai_redraw_creativity,
         Some(v) => v.as_f64().filter(|c| (0.0..=1.0).contains(c)).ok_or_else(|| bad(AI_REDRAW, "creativity must be a number from 0 to 1"))?,
     };
+    match str_param(p, "engine").unwrap_or(&s.prefs.ai_redraw_engine) {
+        "server" => server(s, p, creativity).map(Engine::Server),
+        "builtIn" => built_in(s, creativity),
+        other => Err(bad(AI_REDRAW, format!("engine must be \"server\" or \"builtIn\", not `{other}`"))),
+    }
+}
+
+#[cfg(all(feature = "ai-native", not(target_arch = "wasm32")))]
+fn built_in(s: &Session, creativity: f64) -> Result<Engine> {
+    let folder = &s.prefs.ai_redraw_model_folder;
+    let dir = ai::native::find_model_dir(folder).ok_or_else(|| {
+        bad(
+            AI_REDRAW,
+            if folder.trim().is_empty() {
+                "the built-in engine found no Unlimited-SVG model in the Hugging Face cache: download it (hf download baidu/Unlimited-SVG) or set Preferences › AI Redraw › Model Folder".to_string()
+            } else {
+                format!("`{}` holds no Unlimited-SVG model (config.json, tokenizer.json and one .safetensors file)", folder.trim())
+            },
+        )
+    })?;
+    Ok(Engine::BuiltIn(dir, creativity))
+}
+
+#[cfg(not(all(feature = "ai-native", not(target_arch = "wasm32"))))]
+fn built_in(_: &Session, _: f64) -> Result<Engine> {
+    Err(bad(
+        AI_REDRAW,
+        "this build has no built-in AI Redraw engine (build with the ai-native, ai-native-cuda or ai-native-metal feature): use engine \"server\"",
+    ))
+}
+
+/// The model server `p` names, else the preferences'.
+fn server(s: &Session, p: &Value, creativity: f64) -> Result<ai::Server> {
     let url = str_param(p, "server").unwrap_or(&s.prefs.ai_redraw_server).trim().to_string();
     if url.is_empty() {
         return Err(bad(AI_REDRAW, "no model server: set Preferences › AI Redraw › Model Server"));
@@ -54,7 +96,7 @@ pub struct AiRedrawJob {
     doc: u64,
     target: NodeId,
     bytes: Arc<Vec<u8>>,
-    server: ai::Server,
+    engine: Engine,
     params: Value,
 }
 
@@ -69,12 +111,20 @@ impl AiRedrawJob {
         self.doc
     }
 
-    /// Ask the server → the SVG of the model's answer. `progress` is told the characters received
-    /// and answers `false` to cancel ([`EngineError::Cancelled`]).
+    /// Ask the model → the SVG of its answer. `progress` is told how far the answer has got
+    /// (characters from a server, tokens from the built-in engine) and answers `false` to cancel
+    /// ([`EngineError::Cancelled`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn run(&self, progress: &dyn Fn(usize) -> bool) -> Result<String> {
         let prepared = ai::prepare(&self.bytes).map_err(|e| bad(AI_REDRAW, e.to_string()))?;
-        let raw = ai::ask(&self.server, &prepared.png, progress).map_err(|e| match e {
+        let raw = match &self.engine {
+            Engine::Server(server) => ai::ask(server, &prepared.png, progress),
+            #[cfg(feature = "ai-native")]
+            Engine::BuiltIn(dir, creativity) => ai::native::redraw_with(dir, ai::native::Accel::best(), &prepared.png, *creativity, progress),
+            #[cfg(not(feature = "ai-native"))]
+            Engine::BuiltIn(..) => Err(ai::Error::Native("this build has no built-in engine".into())),
+        }
+        .map_err(|e| match e {
             ai::Error::Cancelled => EngineError::Cancelled,
             e => bad(AI_REDRAW, e.to_string()),
         })?;
@@ -96,11 +146,11 @@ impl Session {
     pub fn prepare_ai_redraw(&self, p: &Value) -> Result<AiRedrawJob> {
         let (target, image) = super::buildcmds::target_image(self, AI_REDRAW, p)?;
         refuse_distorted(self, target)?;
-        let server = server(self, p)?;
+        let engine = engine(self, p)?;
         let st = self.doc()?;
         let blob = st.doc.images.get(&image.key).ok_or_else(|| EngineError::Other(format!("image data `{}` is missing", image.key)))?;
         let params = if p.is_object() { p.clone() } else { json!({}) };
-        Ok(AiRedrawJob { doc: st.uid, target, bytes: Arc::clone(&blob.bytes), server, params })
+        Ok(AiRedrawJob { doc: st.uid, target, bytes: Arc::clone(&blob.bytes), engine, params })
     }
 }
 

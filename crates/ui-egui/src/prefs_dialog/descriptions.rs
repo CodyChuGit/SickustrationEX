@@ -420,6 +420,11 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
         "A two-finger tap on the canvas undoes, or switches between selection and drawing tools in the Touch workspace, and a three-finger tap redoes; neither works in Presentation Mode.",
     ),
     (
+        "aiRedrawEngine",
+        "Where the image-to-SVG model runs: on the model server below, or built in, inside this app on this computer's graphics card, which needs a build with the built-in engine and the model downloaded.",
+    ),
+    ("aiRedrawModelFolder", "The downloaded Unlimited-SVG model the built-in engine loads; empty uses the newest copy in the Hugging Face cache."),
+    (
         "aiRedrawServer",
         "The address of the server that runs the image-to-SVG model for Object › Image Trace › AI Redraw, up to /v1, such as vLLM serving Unlimited-SVG on a computer with an NVIDIA graphics card.",
     ),

@@ -13,6 +13,11 @@ workspace = true
 default = ["wgpu", "accessibility"]
 wgpu = ["eframe/wgpu", "dep:winsafe"]
 accessibility = ["eframe/accesskit"]
+# AI Redraw's built-in engine (docs/ai-redraw.md): `--features ai-native-metal` on an Apple Silicon
+# Mac, `ai-native-cuda` with an NVIDIA GPU, `ai-native` on the CPU.
+ai-native = ["vectorcraft-engine/ai-native"]
+ai-native-cuda = ["vectorcraft-engine/ai-native-cuda"]
+ai-native-metal = ["vectorcraft-engine/ai-native-metal"]
 
 [dependencies]
 vectorcraft-engine = { workspace = true, features = ["bundled-fonts", "heif"] }

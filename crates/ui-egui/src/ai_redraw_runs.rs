@@ -190,7 +190,7 @@ pub(crate) fn shown(app: &VectorcraftApp) -> Option<export_progress::Shown> {
     let step = if n == 0 {
         tl!("Waiting for the model server…").to_string()
     } else {
-        crate::i18n::msg_n(n, "Writing SVG: {n} character", "Writing SVG: {n} characters", &[])
+        crate::i18n::msg_n(n, "Writing the SVG ({n} so far)", "Writing the SVG ({n} so far)", &[])
     };
     Some(export_progress::Shown {
         title: format!("{}…", crate::i18n::msg(LABEL)),

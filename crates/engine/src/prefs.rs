@@ -234,6 +234,12 @@ pub struct Prefs {
     /// AI Redraw › Creativity: the sampling temperature, 0 for logos, diagrams and charts, about
     /// 0.6 for photos.
     pub ai_redraw_creativity: f64,
+    /// AI Redraw › Engine: `server` asks Model Server; `builtIn` runs the model in this process
+    /// (a build with the `ai-native` features).
+    pub ai_redraw_engine: String,
+    /// AI Redraw › Model Folder: the Unlimited-SVG snapshot the built-in engine loads; empty for
+    /// the newest one in the Hugging Face cache.
+    pub ai_redraw_model_folder: String,
     // Plug-ins & Scratch Disks
     pub plugins_folder: String,
     /// Plug-in Instruction Budget: the instructions each object filter run gets, from
@@ -693,6 +699,8 @@ impl Default for Prefs {
             ai_redraw_server: s(vectorcraft_airedraw::DEFAULT_SERVER),
             ai_redraw_model: s(vectorcraft_airedraw::DEFAULT_MODEL),
             ai_redraw_creativity: 0.0,
+            ai_redraw_engine: s("server"),
+            ai_redraw_model_folder: String::new(),
             plugins_folder: String::new(),
             plugin_instruction_budget: PluginBudget::Normal,
             scratch_primary: s("Startup"),
