@@ -29,6 +29,11 @@ revision 481f66d287b2a06845f3667a19daf35f0fe958ed. The copy in craft-libs' vendo
 the crates.io package with no file changed, and it keeps the package's LICENSE-MIT and
 LICENSE-APACHE.
 
+AI Redraw's model code (crates/unlimited-svg) is adapted from deepseek-ocr.rs
+(https://github.com/TimmyOVO/deepseek-ocr.rs) by TimmyOVO and contributors, under the Apache
+License 2.0; crates/unlimited-svg/NOTICE.md lists the changes and LICENSE-deepseek-ocr-rs holds
+the license text. The Unlimited-SVG weights (MIT, Baidu) are downloaded by the user, not shipped.
+
 JPEG export uses the jpeg-encoder crate (MIT OR Apache-2.0, and the IJG License): this software is
 based in part on the work of the Independent JPEG Group.
 

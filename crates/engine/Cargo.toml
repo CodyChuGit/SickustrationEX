@@ -17,11 +17,11 @@ bundled-fonts = ["vectorcraft-text/bundled-fonts"]
 # feature still recognizes the files and refuses them with a message. The apps list it beside
 # `bundled-fonts`.
 heif = ["dep:heic-rs", "dep:rayon"]
-# AI Redraw's built-in engine: Unlimited-SVG run in this process (docs/ai-redraw.md), on the CPU,
-# an NVIDIA GPU or an Apple Silicon GPU. Without one, AI Redraw asks a model server only.
+# AI Redraw's model: Unlimited-SVG run in this process in Rust (docs/ai-redraw.md), on the CPU, or
+# on an NVIDIA GPU with ai-native-cuda (Candle's CUDA kernels, built with the CUDA toolkit). Without
+# it, AI Redraw only places an answer passed as `svg`.
 ai-native = ["vectorcraft-airedraw/native"]
 ai-native-cuda = ["vectorcraft-airedraw/native-cuda"]
-ai-native-metal = ["vectorcraft-airedraw/native-metal"]
 
 [dependencies]
 craft-codepage = { workspace = true }
@@ -100,8 +100,6 @@ windows-native-keyring-store = "1.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 heic-rs = { version = "=0.1.4", default-features = false, features = ["std", "parallel"], optional = true }
 rayon = { version = "1.12", optional = true }
-# AI Redraw asks its model server over HTTP; the web build has no sockets.
-vectorcraft-airedraw = { workspace = true, features = ["net"] }
 # Language packs (packs.rs): the shared font store installs them and finds its folder. Already in
 # Cargo.lock (craft-font-manager), so this adds no new crate.
 craft-font-store = { workspace = true }

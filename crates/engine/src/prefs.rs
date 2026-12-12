@@ -226,19 +226,11 @@ pub struct Prefs {
     /// are listed and used as if installed (#683); empty for none.
     pub fonts_folder: String,
     // AI Redraw
-    /// AI Redraw › Model Server: the OpenAI-compatible API (up to `/v1`) serving the image-to-SVG
-    /// model, such as vLLM serving Unlimited-SVG on a GPU computer ([`vectorcraft_airedraw`]).
-    pub ai_redraw_server: String,
-    /// AI Redraw › Model Name: the name the server serves the model under.
-    pub ai_redraw_model: String,
     /// AI Redraw › Creativity: the sampling temperature, 0 for logos, diagrams and charts, about
     /// 0.6 for photos.
     pub ai_redraw_creativity: f64,
-    /// AI Redraw › Engine: `server` asks Model Server; `builtIn` runs the model in this process
-    /// (a build with the `ai-native` features).
-    pub ai_redraw_engine: String,
-    /// AI Redraw › Model Folder: the Unlimited-SVG snapshot the built-in engine loads; empty for
-    /// the newest one in the Hugging Face cache.
+    /// AI Redraw › Model Folder: the Unlimited-SVG snapshot the model is loaded from
+    /// ([`vectorcraft_airedraw`]); empty for the newest one in the Hugging Face cache.
     pub ai_redraw_model_folder: String,
     // Plug-ins & Scratch Disks
     pub plugins_folder: String,
@@ -696,10 +688,7 @@ impl Default for Prefs {
             hyphenation_language: s("en-US"),
             hyphenation_exceptions: String::new(),
             fonts_folder: String::new(),
-            ai_redraw_server: s(vectorcraft_airedraw::DEFAULT_SERVER),
-            ai_redraw_model: s(vectorcraft_airedraw::DEFAULT_MODEL),
             ai_redraw_creativity: 0.0,
-            ai_redraw_engine: s("server"),
             ai_redraw_model_folder: String::new(),
             plugins_folder: String::new(),
             plugin_instruction_budget: PluginBudget::Normal,

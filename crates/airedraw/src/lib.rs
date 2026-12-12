@@ -2,16 +2,16 @@
 //!
 //! The model is Baidu's [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG) (MIT), a 3B
 //! mixture-of-experts vision-language model that reads a 2048 × 2048 picture and writes the SVG
-//! source that draws it. It needs an NVIDIA GPU, so SickustrationEX does not run it in-process: it
-//! asks a server that speaks the OpenAI chat-completions API, such as vLLM or SGLang serving the
-//! model (see `docs/ai-redraw.md`).
+//! source that draws it. It runs in this process, in Rust, on the `unlimited-svg` crate (feature
+//! `native`): on an NVIDIA GPU with `native-cuda`, whose CUDA kernels are the only code that is not
+//! Rust, else on the CPU. No Python, no server (see `docs/ai-redraw.md`).
 //!
 //! The steps, each usable on its own:
 //!
 //! 1. [`prepare`]: the image decoded, flattened onto white and centred on the model's gray
 //!    2048 × 2048 canvas, as a PNG, with where on the canvas the picture landed ([`Prepared`]).
-//! 2. [`ask`] (feature `net`): the PNG sent to the server, the answer streamed back with progress
-//!    and Cancel ([`Server`]).
+//! 2. `native::redraw_with` (feature `native`): the model run on that canvas, with progress and
+//!    Cancel.
 //! 3. [`extract_svg`]: the `<svg>…</svg>` element out of the model's raw answer.
 //! 4. [`frame_svg`]: the SVG's frame (`viewBox`, `width`, `height`) set to the part of the canvas the
 //!    picture filled, so that placing the SVG into the image's box lines its art up with the image.
@@ -24,14 +24,6 @@ use std::io::Cursor;
 pub const CANVAS: u32 = 2048;
 /// The gray the model's canvas is padded with around a picture that is not square.
 pub const PAD_GRAY: u8 = 127;
-/// The prompt the model was trained on.
-pub const PROMPT: &str = "<image> SVG:";
-/// The server address used when none is set: vLLM on this computer, as the model card runs it.
-pub const DEFAULT_SERVER: &str = "http://127.0.0.1:10000/v1";
-/// The model name used when none is set: the `--served-model-name` of the model card.
-pub const DEFAULT_MODEL: &str = "Unlimited-SVG";
-/// The most tokens asked for: the model card's limit. Complex art can take well over 10,000.
-pub const MAX_TOKENS: u32 = 30_000;
 
 /// What can go wrong.
 #[derive(Debug, thiserror::Error)]
@@ -42,8 +34,6 @@ pub enum Error {
     NoSvg,
     #[error("the SVG has no size: it needs a viewBox or a width and height")]
     NoFrame,
-    #[error("AI Redraw server {server}: {message}")]
-    Server { server: String, message: String },
     #[error("cancelled")]
     Cancelled,
     #[error("built-in AI Redraw engine: {0}")]
@@ -261,7 +251,7 @@ pub fn frame_svg(svg: &str, size: (u32, u32)) -> Result<(String, Framing)> {
     Ok((out, framing))
 }
 
-/// Base64 (standard alphabet, padded) for the PNG's data URL.
+/// Base64 (standard alphabet, padded), for placing an SVG as a data URL.
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -274,97 +264,6 @@ pub fn base64(data: &[u8]) -> String {
         out.push(if c.len() > 2 { ch(0) } else { '=' });
     }
     out
-}
-
-/// The model server and how it is asked.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Server {
-    /// The API's base address, up to `/v1` (`/chat/completions` is added).
-    pub url: String,
-    /// The served model's name.
-    pub model: String,
-    /// Sampling temperature, 0–1: 0 (the default) for logos, diagrams and charts; 0.5–0.8 for photos.
-    pub creativity: f64,
-    /// A bearer token for servers that need one (never stored in documents or logs).
-    pub api_key: Option<String>,
-}
-
-impl Default for Server {
-    fn default() -> Self {
-        Self { url: DEFAULT_SERVER.into(), model: DEFAULT_MODEL.into(), creativity: 0.0, api_key: None }
-    }
-}
-
-impl Server {
-    /// The chat-completions address.
-    pub fn endpoint(&self) -> String {
-        let base = self.url.trim().trim_end_matches('/');
-        if base.ends_with("/chat/completions") { base.to_string() } else { format!("{base}/chat/completions") }
-    }
-
-    /// The streamed chat-completions request for `png`.
-    pub fn request_body(&self, png: &[u8]) -> serde_json::Value {
-        serde_json::json!({
-            "model": self.model,
-            "messages": [{"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", base64(png))}},
-                {"type": "text", "text": PROMPT},
-            ]}],
-            "temperature": self.creativity.clamp(0.0, 1.0),
-            "top_p": 1,
-            "max_tokens": MAX_TOKENS,
-            "stream": true,
-            "top_k": 0,
-            "repetition_penalty": 1,
-        })
-    }
-}
-
-/// The text of one server-sent-events line of a streamed chat completion: `Some(text)` for a
-/// delta, `None` for anything else (`[DONE]`, keep-alives, role-only deltas).
-pub fn sse_delta(line: &str) -> Option<String> {
-    let data = line.strip_prefix("data:")?.trim();
-    if data == "[DONE]" {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_str(data).ok()?;
-    let choice = v.get("choices")?.get(0)?;
-    choice.get("delta").and_then(|d| d.get("content")).or_else(|| choice.get("text")).and_then(|t| t.as_str()).map(str::to_string)
-}
-
-/// Ask `server` to redraw `png` ([`Prepared::png`]) → the model's whole answer. `progress` is told
-/// the characters received so far and answers `false` to cancel.
-#[cfg(feature = "net")]
-pub fn ask(server: &Server, png: &[u8], progress: &dyn Fn(usize) -> bool) -> Result<String> {
-    use std::io::BufRead as _;
-    let fail = |message: String| Error::Server { server: server.url.clone(), message };
-    if !progress(0) {
-        return Err(Error::Cancelled);
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(std::time::Duration::from_secs(20)))
-        // A long redraw streams for many minutes; only a silent server times out.
-        .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
-        .build()
-        .into();
-    let body = server.request_body(png).to_string();
-    let mut req = agent.post(server.endpoint()).header("Content-Type", "application/json").header("Accept", "text/event-stream");
-    if let Some(key) = server.api_key.as_deref().filter(|k| !k.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {key}"));
-    }
-    let resp = req.send(body).map_err(|e| fail(e.to_string()))?;
-    let reader = std::io::BufReader::new(resp.into_body().into_reader());
-    let mut out = String::new();
-    for line in reader.lines() {
-        let line = line.map_err(|e| fail(e.to_string()))?;
-        if let Some(text) = sse_delta(&line) {
-            out.push_str(&text);
-            if !progress(out.len()) {
-                return Err(Error::Cancelled);
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(feature = "native")]

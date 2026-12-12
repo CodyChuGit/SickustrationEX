@@ -13,6 +13,13 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# AI Redraw's model, Unlimited-SVG run in this process in Rust (docs/ai-redraw.md), so agents and
+# batch runs redraw headless: on the CPU by default; `--features ai-native-cuda` on an NVIDIA GPU.
+default = ["ai-native"]
+ai-native = ["vectorcraft-engine/ai-native"]
+ai-native-cuda = ["vectorcraft-engine/ai-native-cuda"]
+
 [dependencies]
 vectorcraft-color = { workspace = true }
 vectorcraft-doc = { workspace = true }

@@ -54,86 +54,8 @@ fn a_frame_in_the_pictures_proportions_is_kept_and_an_odd_one_is_only_fitted() {
 }
 
 #[test]
-fn stream_lines_give_their_text() {
-    assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"<svg"}}]}"#).as_deref(), Some("<svg"));
-    assert_eq!(sse_delta("data: [DONE]"), None);
-    assert_eq!(sse_delta(": keep-alive"), None);
-    assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#), None);
-}
-
-#[test]
 fn base64_matches_the_standard_alphabet() {
     assert_eq!(base64(b"Man"), "TWFu");
     assert_eq!(base64(b"Ma"), "TWE=");
     assert_eq!(base64(b"M"), "TQ==");
-}
-
-#[test]
-fn the_endpoint_is_added_once() {
-    let s = |url: &str| Server { url: url.into(), ..Server::default() }.endpoint();
-    assert_eq!(s("http://gpu:10000/v1/"), "http://gpu:10000/v1/chat/completions");
-    assert_eq!(s("http://gpu:10000/v1/chat/completions"), "http://gpu:10000/v1/chat/completions");
-}
-
-/// A stand-in model server on a free local port that streams `chunks` as chat-completion deltas
-/// and hands back the request it read.
-#[cfg(feature = "net")]
-fn fake_server(chunks: &'static [&'static str]) -> (String, std::thread::JoinHandle<String>) {
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let handle = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = v.trim().parse().unwrap();
-            }
-            head.push_str(&line);
-            if line == "\r\n" {
-                break;
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        let mut out = stream;
-        out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
-        for c in chunks {
-            let delta = serde_json::json!({"choices": [{"delta": {"content": c}}]});
-            out.write_all(format!("data: {delta}\n\n").as_bytes()).unwrap();
-        }
-        out.write_all(b"data: [DONE]\n\n").unwrap();
-        head + &String::from_utf8(body).unwrap()
-    });
-    (url, handle)
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn the_streamed_answer_is_put_together_and_the_request_carries_the_image_and_prompt() {
-    let (url, server) = fake_server(&["<svg viewBox=\"0 0 2048 2048\">", "<rect/>", "</svg>"]);
-    let p = prepare_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
-    let got = std::cell::Cell::new(0);
-    let raw = ask(&Server { url, ..Server::default() }, &p.png, &|n| {
-        got.set(n);
-        true
-    })
-    .unwrap();
-    assert_eq!(extract_svg(&raw), Some("<svg viewBox=\"0 0 2048 2048\"><rect/></svg>"));
-    assert_eq!(got.get(), raw.len(), "progress counted every character");
-    let request = server.join().unwrap();
-    assert!(request.starts_with("POST /v1/chat/completions"), "{request}");
-    assert!(request.contains("data:image/png;base64,") && request.contains(PROMPT) && request.contains("\"stream\":true"));
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn a_cancel_stops_the_answer() {
-    let (url, _server) = fake_server(&["<svg>", "<g/>", "</svg>"]);
-    let p = prepare_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
-    assert!(matches!(ask(&Server { url, ..Server::default() }, &p.png, &|n| n == 0), Err(Error::Cancelled)));
 }

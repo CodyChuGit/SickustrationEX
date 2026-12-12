@@ -3,7 +3,7 @@
 <p align="center">
   <b>The vector illustration app with an AI that redraws your images as real, editable vector art.</b><br>
   VectorCraft's full Rust vector editor, plus Baidu's <a href="https://huggingface.co/baidu/Unlimited-SVG">Unlimited-SVG</a> image-to-SVG model,
-  running on your own NVIDIA GPU.
+  run in Rust inside the app on your own NVIDIA GPU.
 </p>
 
 <p align="center">
@@ -22,25 +22,24 @@ the result lands lined up with the image as one group of ordinary editable objec
 | | Image Trace (VectorCraft) | AI Redraw (SickustrationEX) |
 |---|---|---|
 | How | Follows the image's colour edges | A 3B vision-language model writes the SVG |
-| Speed | Instant, on any computer | Seconds to minutes, on an NVIDIA GPU server |
+| Speed | Instant, on any computer | Seconds to minutes on an NVIDIA GPU; much slower on the CPU |
 | Best for | Photos, posterized looks, exact edges | Logos, icons, diagrams, charts, UI, illustrations |
 | Output | Paths per colour | Structured art: shapes, strokes, gradients, text |
 
-- Runs off the UI thread: the status bar and progress window show the SVG as it streams in, with Cancel and Continue in Background.
-- Edit › Preferences › AI Redraw sets the model server, model name and Creativity (0 for logos, about 0.6 for photos).
-- **Two engines**: a model server (vLLM on your GPU box), or **built in**, the model running inside the app in Rust with no Python, on an NVIDIA GPU or an Apple Silicon Mac (`--features ai-native-cuda` / `ai-native-metal`).
+- **All Rust, in the app**: the model (vision encoders, mixture-of-experts decoder, tokenizer) runs in-process on Candle, with no Python and no server. Candle's CUDA kernels are the only code that isn't Rust.
+- Runs off the UI thread: the status bar and progress window count the tokens as the model writes, with Cancel and Continue in Background.
+- Edit › Preferences › AI Redraw sets the model folder and Creativity (0 for logos, about 0.6 for photos).
 - Agents get it too: `imageTrace.aiRedraw` over MCP, the control channel, scripts and the CLI.
 
-### Start the model server (once)
-
-On a Linux computer with an NVIDIA RTX card (30-series or newer) and [`uv`](https://docs.astral.sh/uv/):
+### Get the model and run it (once)
 
 ```sh
-HOST=0.0.0.0 scripts/ai-redraw-server.sh    # serves Unlimited-SVG with vLLM on port 10000
+hf download baidu/Unlimited-SVG                                # about 6.7 GB
+cargo run --release -p vectorcraft --features ai-native-cuda   # NVIDIA GPU (CUDA toolkit installed)
 ```
 
-Then point **Preferences › AI Redraw › Model Server** at `http://<that computer>:10000/v1`. Full
-details, security notes and limits: [docs/ai-redraw.md](docs/ai-redraw.md).
+Without `ai-native-cuda` the model runs on the CPU. Full details and limits:
+[docs/ai-redraw.md](docs/ai-redraw.md).
 
 ---
 

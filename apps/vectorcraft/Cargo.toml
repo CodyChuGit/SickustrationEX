@@ -10,14 +10,13 @@ default-run = "vectorcraft"
 workspace = true
 
 [features]
-default = ["wgpu", "accessibility"]
+default = ["wgpu", "accessibility", "ai-native"]
 wgpu = ["eframe/wgpu", "dep:winsafe"]
 accessibility = ["eframe/accesskit"]
-# AI Redraw's built-in engine (docs/ai-redraw.md): `--features ai-native-metal` on an Apple Silicon
-# Mac, `ai-native-cuda` with an NVIDIA GPU, `ai-native` on the CPU.
+# AI Redraw's model, Unlimited-SVG run in this process in Rust (docs/ai-redraw.md): on the CPU by
+# default; `--features ai-native-cuda` on an NVIDIA GPU, whose CUDA kernels need the CUDA toolkit.
 ai-native = ["vectorcraft-engine/ai-native"]
 ai-native-cuda = ["vectorcraft-engine/ai-native-cuda"]
-ai-native-metal = ["vectorcraft-engine/ai-native-metal"]
 
 [dependencies]
 vectorcraft-engine = { workspace = true, features = ["bundled-fonts", "heif"] }

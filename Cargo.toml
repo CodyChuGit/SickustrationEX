@@ -77,6 +77,7 @@ vectorcraft-pathops = { path = "crates/pathops" }
 vectorcraft-brush = { path = "crates/brush" }
 vectorcraft-trace = { path = "crates/trace" }
 vectorcraft-airedraw = { path = "crates/airedraw" }
+unlimited-svg = { path = "crates/unlimited-svg" }
 # Without its default `bundled-fonts`: a crate that wants the fonts asks for them (the apps and
 # vectorcraft-testkit through the engine's `bundled-fonts`), so a library crate never forces them on
 # an embedder that supplies its fonts at run time.

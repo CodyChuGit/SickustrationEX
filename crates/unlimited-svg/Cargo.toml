@@ -1,0 +1,28 @@
+[package]
+name = "unlimited-svg"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "Unlimited-SVG (baidu/Unlimited-SVG, an image-to-SVG model on the DeepSeek-OCR architecture) run in pure Rust on Candle; CUDA kernels are the only non-Rust code, and only with the cuda feature"
+
+[lints]
+workspace = true
+
+[features]
+# NVIDIA GPUs: Candle's CUDA kernels, compiled by the CUDA toolkit at build time.
+cuda = ["candle-core/cuda", "candle-nn/cuda"]
+
+[dependencies]
+anyhow = "1"
+candle-core = { version = "0.9", default-features = false }
+candle-nn = { version = "0.9", default-features = false }
+image = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# No default features: those build Oniguruma (C) and esaxx (C++). `unstable_wasm` selects the
+# pure-Rust fancy-regex backend instead; its getrandom/wasm_js part only acts on wasm32.
+tokenizers = { version = "0.22", default-features = false, features = ["unstable_wasm"] }
+tracing = "0.1"
+rayon = "1.10"
+rand = { version = "0.8.5", features = ["std"] }
+once_cell = "1.19"

@@ -1,7 +1,7 @@
-//! Object › Image Trace › AI Redraw off the UI thread. The model server takes from seconds to
-//! several minutes to write a complex SVG, so the menu command asks it on a thread of its own
-//! ([`start`]) while editing goes on: the status bar shows it, and after the progress window's delay
-//! it shows how many characters of SVG have come in, with Cancel (also Esc, `imageTrace.cancelRuns`)
+//! Object › Image Trace › AI Redraw off the UI thread. The model takes from seconds to several
+//! minutes to write a complex SVG, so the menu command runs it on a thread of its own ([`start`])
+//! while editing goes on: the status bar shows it, and after the progress window's delay it shows
+//! how many tokens of SVG the model has written, with Cancel (also Esc, `imageTrace.cancelRuns`)
 //! and Continue in Background (`imageTrace.hideRuns`), which act on Image Trace runs as well. A new
 //! redraw of the same object cancels the one before it.
 //!
@@ -52,7 +52,7 @@ pub struct AiRedrawRuns {
     pub running: Vec<Running>,
 }
 
-/// Asks the model server for a redraw of what `p` names (default: the selection) on a thread of its
+/// Runs the model for a redraw of what `p` names (default: the selection) on a thread of its
 /// own → `{background: true, status}`; where no thread can run it, the command at once.
 pub fn start(app: &mut VectorcraftApp, p: Value) -> Result<Value, String> {
     if !crate::trace_runs::available(app) || cfg!(target_arch = "wasm32") {
@@ -100,7 +100,7 @@ fn ask(job: &AiRedrawJob, progress: &dyn Fn(usize) -> bool) -> Result<String, St
 
 #[cfg(target_arch = "wasm32")]
 fn ask(_: &AiRedrawJob, _: &dyn Fn(usize) -> bool) -> Result<String, String> {
-    Err("the web version can't reach a model server".into())
+    Err("the web version can't run the model".into())
 }
 
 /// Lands the redraws whose answers are in (each frame), as [`crate::trace_runs::poll`] does.
@@ -188,7 +188,7 @@ pub(crate) fn shown(app: &VectorcraftApp) -> Option<export_progress::Shown> {
     let first = app.ai_redraw_runs.running.iter().find(|r| r.shown())?;
     let n = first.received.load(Ordering::Relaxed);
     let step = if n == 0 {
-        tl!("Waiting for the model server…").to_string()
+        tl!("Loading the model…").to_string()
     } else {
         crate::i18n::msg_n(n, "Writing the SVG ({n} so far)", "Writing the SVG ({n} so far)", &[])
     };
