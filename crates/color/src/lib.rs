@@ -1,0 +1,754 @@
+//! Colour, paint and blend-mode types for VectorCraft.
+//!
+//! Colours keep the model the user picked them in (RGB, CMYK, Gray, Lab; HSB is a UI view of RGB),
+//! so documents don't drift when converting back and forth. Rendering asks for [`Color::to_rgba`].
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
+pub mod blend;
+pub mod cms;
+pub mod css;
+pub mod freeform;
+pub mod gradient;
+pub mod harmony;
+pub mod libraries;
+pub mod oklab;
+pub mod palette_io;
+pub mod recolor;
+pub mod swatch;
+pub mod wcag;
+
+pub use blend::BlendMode;
+pub use freeform::{Freeform, FreeformMode, FreeformPoint};
+pub use gradient::{Gradient, GradientGeom, GradientKind, GradientMethod, GradientPaint, GradientSpread, GradientStop};
+pub use libraries::SwatchLibrary;
+pub use swatch::{Swatch, SwatchGroup, default_swatches};
+
+use serde::{Deserialize, Serialize};
+
+/// A colour in its authoring model. Components are 0..=1, except Lab's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "model", rename_all = "lowercase")]
+pub enum Color {
+    Rgb {
+        r: f32,
+        g: f32,
+        b: f32,
+    },
+    Cmyk {
+        c: f32,
+        m: f32,
+        y: f32,
+        k: f32,
+    },
+    Gray {
+        k: f32,
+    },
+    /// CIE L*a*b* (D50): L 0..100, a and b about −128..127. Device independent, the way spot
+    /// colours are defined; it shows and separates through the active colour settings.
+    Lab {
+        l: f32,
+        a: f32,
+        b: f32,
+    },
+}
+
+impl Default for Color {
+    fn default() -> Self {
+        Color::BLACK
+    }
+}
+
+impl Color {
+    pub const BLACK: Color = Color::Rgb { r: 0.0, g: 0.0, b: 0.0 };
+    pub const WHITE: Color = Color::Rgb { r: 1.0, g: 1.0, b: 1.0 };
+
+    pub fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Color::Rgb { r, g, b }
+    }
+    pub fn rgb8(r: u8, g: u8, b: u8) -> Self {
+        Color::Rgb { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0 }
+    }
+    pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Self {
+        Color::Cmyk { c, m, y, k }
+    }
+    pub fn gray(k: f32) -> Self {
+        Color::Gray { k }
+    }
+    pub fn lab(l: f32, a: f32, b: f32) -> Self {
+        Color::Lab { l, a, b }
+    }
+
+    /// Display (sRGB) colour through the active colour settings ([`cms::active`]): RGB is
+    /// converted from the working RGB space, CMYK through the working CMYK profile (relative
+    /// colorimetric). Grey is ink percentage (0 = white).
+    pub fn to_rgb(&self) -> [f32; 3] {
+        match *self {
+            Color::Rgb { r, g, b } if cms::rgb_is_srgb() => [r, g, b],
+            Color::Cmyk { c, m, y, k } if cms::cmyk_is_device() => cms::naive_cmyk_to_rgb([c, m, y, k]),
+            // Illustrator's Gray is ink percentage: 0 = white, 1 = black.
+            Color::Gray { k } => [1.0 - k; 3],
+            Color::Lab { l, a, b } => cms::lab::lab_to_srgb(cms::Lab::new(l, a, b)),
+            _ => cms::active().display_rgb(self),
+        }
+    }
+    /// Profile-free display RGB (`(1−c)(1−k)` …), the pre-colour-management formula (Lab, being
+    /// device independent, is its sRGB colour).
+    pub fn to_rgb_uncalibrated(&self) -> [f32; 3] {
+        match *self {
+            Color::Rgb { r, g, b } => [r, g, b],
+            Color::Cmyk { c, m, y, k } => cms::naive_cmyk_to_rgb([c, m, y, k]),
+            Color::Gray { k } => [1.0 - k; 3],
+            Color::Lab { l, a, b } => cms::lab::lab_to_srgb(cms::Lab::new(l, a, b)),
+        }
+    }
+    /// CIE Lab (D50) through the active colour settings.
+    pub fn to_lab(&self) -> cms::Lab {
+        cms::active().lab(self)
+    }
+    /// Color-managed CMYK in the active CMYK space (the front document's assigned CMYK profile, else
+    /// the working CMYK space) with `intent` (see [`Color::to_cmyk`] for the profile-free formula).
+    pub fn to_cmyk_managed(&self, intent: cms::Intent) -> [f32; 4] {
+        cms::active().to_cmyk(self, intent)
+    }
+    /// Gamut warning: true when this color can't be reproduced in the active CMYK space (the front
+    /// document's assigned CMYK profile, else the working CMYK space).
+    pub fn out_of_gamut(&self) -> bool {
+        cms::active().out_of_gamut(self)
+    }
+    /// The colour exactly, as a key: its model and its components' bits (colours that only look
+    /// alike, as a grey and the same RGB grey, differ).
+    pub fn key(&self) -> [u32; 5] {
+        match *self {
+            Color::Rgb { r, g, b } => [0, r.to_bits(), g.to_bits(), b.to_bits(), 0],
+            Color::Cmyk { c, m, y, k } => [1, c.to_bits(), m.to_bits(), y.to_bits(), k.to_bits()],
+            Color::Gray { k } => [2, k.to_bits(), 0, 0, 0],
+            Color::Lab { l, a, b } => [3, l.to_bits(), a.to_bits(), b.to_bits(), 0],
+        }
+    }
+    pub fn to_rgba8(&self, alpha: f32) -> [u8; 4] {
+        let [r, g, b] = self.to_rgb();
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        [q(r), q(g), q(b), q(alpha)]
+    }
+    /// Profile-free CMYK (`k = 1 − max(r, g, b)` …), kept for exact legacy numbers; colour-managed
+    /// separations use [`Color::to_cmyk_managed`].
+    pub fn to_cmyk(&self) -> [f32; 4] {
+        match *self {
+            Color::Cmyk { c, m, y, k } => [c, m, y, k],
+            _ => {
+                let [r, g, b] = self.to_rgb();
+                let k = 1.0 - r.max(g).max(b);
+                if k >= 1.0 {
+                    return [0.0, 0.0, 0.0, 1.0];
+                }
+                [(1.0 - r - k) / (1.0 - k), (1.0 - g - k) / (1.0 - k), (1.0 - b - k) / (1.0 - k), k]
+            }
+        }
+    }
+    /// HSB with hue in degrees 0..360, saturation and brightness 0..1.
+    pub fn to_hsb(&self) -> [f32; 3] {
+        rgb_to_hsb(self.to_rgb())
+    }
+    pub fn from_hsb(h: f32, s: f32, v: f32) -> Self {
+        let [r, g, b] = hsb_to_rgb([h, s, v]);
+        Color::Rgb { r, g, b }
+    }
+    /// `#rrggbb` (display RGB).
+    pub fn to_hex(&self) -> String {
+        let [r, g, b, _] = self.to_rgba8(1.0);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+    /// Parse `#rgb`, `#rrggbb` or a few CSS names.
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let s = s.trim();
+        match s.to_ascii_lowercase().as_str() {
+            "black" => return Some(Color::BLACK),
+            "white" => return Some(Color::WHITE),
+            "red" => return Some(Color::rgb(1.0, 0.0, 0.0)),
+            "green" => return Some(Color::rgb8(0, 128, 0)),
+            "blue" => return Some(Color::rgb(0.0, 0.0, 1.0)),
+            _ => {}
+        }
+        let h = s.strip_prefix('#').unwrap_or(s);
+        // `from_str_radix` accepts a leading `+`, so check the digits first.
+        if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let p = |i: usize, n: usize| u8::from_str_radix(h.get(i..i + n)?, 16).ok();
+        match h.len() {
+            3 => Some(Color::rgb8(p(0, 1)? * 17, p(1, 1)? * 17, p(2, 1)? * 17)),
+            6 | 8 => Some(Color::rgb8(p(0, 2)?, p(2, 2)?, p(4, 2)?)),
+            _ => None,
+        }
+    }
+    /// Complement (Illustrator's Edit → Edit Colors → Invert is 1 - rgb; this is hue + 180).
+    pub fn complement(&self) -> Self {
+        let [h, s, v] = self.to_hsb();
+        Color::from_hsb(h + 180.0, s, v)
+    }
+    pub fn invert(&self) -> Self {
+        let [r, g, b] = self.to_rgb();
+        Color::rgb(1.0 - r, 1.0 - g, 1.0 - b)
+    }
+    /// The RGB inverse expressed in the colour's own model (CMYK through the profile-free
+    /// [`Color::to_cmyk`]; a grey's ink is inverted).
+    pub fn invert_keep_model(&self) -> Self {
+        match *self {
+            Color::Rgb { .. } => self.invert(),
+            Color::Cmyk { .. } => {
+                let [c, m, y, k] = self.invert().to_cmyk();
+                Color::Cmyk { c, m, y, k }
+            }
+            Color::Gray { k } => Color::Gray { k: 1.0 - k },
+            Color::Lab { .. } => self.invert().in_model(cms::Model::Lab),
+        }
+    }
+    /// Complement in the colour's own model: each component becomes (highest + lowest) − itself,
+    /// over R, G, B or over C, M, Y (K kept). For RGB this is the hue turned by 180°; a grey is its
+    /// own complement; Lab turns its hue by 180° (a and b negated).
+    pub fn complement_keep_model(&self) -> Self {
+        let flip = |v: [f32; 3]| {
+            let s = v[0].max(v[1]).max(v[2]) + v[0].min(v[1]).min(v[2]);
+            v.map(|x| (s - x).clamp(0.0, 1.0))
+        };
+        match *self {
+            Color::Rgb { r, g, b } => {
+                let [r, g, b] = flip([r, g, b]);
+                Color::Rgb { r, g, b }
+            }
+            Color::Cmyk { c, m, y, k } => {
+                let [c, m, y] = flip([c, m, y]);
+                Color::Cmyk { c, m, y, k }
+            }
+            Color::Gray { .. } => *self,
+            Color::Lab { l, a, b } => Color::Lab { l, a: -a, b: -b },
+        }
+    }
+    /// Linear interpolation in display RGB.
+    pub fn lerp(&self, other: &Color, t: f32) -> Color {
+        let a = self.to_rgb();
+        let b = other.to_rgb();
+        Color::rgb(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+    }
+    /// Linear interpolation in the model both colors share when it is CMYK, Gray or Lab, else in
+    /// display RGB ([`Color::lerp`]).
+    pub fn lerp_keep_model(&self, other: &Color, t: f32) -> Color {
+        let l = |x: f32, y: f32| x + (y - x) * t;
+        match (*self, *other) {
+            (Color::Cmyk { c, m, y, k }, Color::Cmyk { c: c2, m: m2, y: y2, k: k2 }) => Color::cmyk(l(c, c2), l(m, m2), l(y, y2), l(k, k2)),
+            (Color::Gray { k }, Color::Gray { k: k2 }) => Color::gray(l(k, k2)),
+            (Color::Lab { l: l1, a, b }, Color::Lab { l: l2, a: a2, b: b2 }) => Color::lab(l(l1, l2), l(a, a2), l(b, b2)),
+            _ => self.lerp(other, t),
+        }
+    }
+    /// The colour model this colour is authored in.
+    pub fn model(&self) -> cms::Model {
+        match self {
+            Color::Rgb { .. } => cms::Model::Rgb,
+            Color::Cmyk { .. } => cms::Model::Cmyk,
+            Color::Gray { .. } => cms::Model::Gray,
+            Color::Lab { .. } => cms::Model::Lab,
+        }
+    }
+    /// This colour expressed in `model` with the profile-free formulas Edit Colors uses (RGB from
+    /// the display colour, CMYK by [`Color::to_cmyk`], Gray as ink from luminance, Lab by
+    /// [`Color::to_lab`]); unchanged when it is in `model` already.
+    pub fn in_model(self, model: cms::Model) -> Color {
+        if self.model() == model {
+            return self;
+        }
+        match model {
+            cms::Model::Rgb => {
+                let [r, g, b] = self.to_rgb();
+                Color::rgb(r, g, b)
+            }
+            cms::Model::Cmyk => {
+                let [c, m, y, k] = self.to_cmyk();
+                Color::cmyk(c, m, y, k)
+            }
+            cms::Model::Gray => {
+                let [r, g, b] = self.to_rgb();
+                Color::gray((1.0 - (0.299 * r + 0.587 * g + 0.114 * b)).clamp(0.0, 1.0))
+            }
+            cms::Model::Lab => {
+                let cms::Lab { l, a, b } = self.to_lab();
+                Color::Lab { l, a, b }
+            }
+        }
+    }
+    /// Tint `t` (0..1) of this colour, the colour a tint of a global or spot swatch shows: CMYK and
+    /// Gray inks scale by `t`, RGB and Lab mix toward white (`t` = 0 is paper white, 1 the colour
+    /// itself; Lab toward L 100, a = b = 0, as a PDF Lab alternate interpolates).
+    pub fn tinted(self, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        if t == 1.0 {
+            return self;
+        }
+        match self {
+            Color::Cmyk { c, m, y, k } => Color::Cmyk { c: c * t, m: m * t, y: y * t, k: k * t },
+            Color::Gray { k } => Color::Gray { k: k * t },
+            Color::Rgb { r, g, b } => {
+                let w = |v: f32| v + (1.0 - v) * (1.0 - t);
+                Color::Rgb { r: w(r), g: w(g), b: w(b) }
+            }
+            Color::Lab { l, a, b } => Color::Lab { l: 100.0 - (100.0 - l) * t, a: a * t, b: b * t },
+        }
+    }
+    pub fn model_name(&self) -> &'static str {
+        match self {
+            Color::Rgb { .. } => "RGB",
+            Color::Cmyk { .. } => "CMYK",
+            Color::Gray { .. } => "Grayscale",
+            Color::Lab { .. } => "Lab",
+        }
+    }
+}
+
+/// HSB (hue in degrees 0..360, saturation and brightness 0..1) of RGB numbers 0..1, with no color
+/// conversion ([`Color::to_hsb`] reads the display color first).
+pub fn rgb_to_hsb([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d <= 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    // f32 rounding in rem_euclid can yield exactly 360; wrap back to 0.
+    let h = if h >= 360.0 { 0.0 } else { h };
+    let s = if max <= 0.0 { 0.0 } else { d / max };
+    [h, s, max]
+}
+
+/// RGB numbers 0..1 of HSB `[h, s, v]` (hue in degrees, saturation and brightness 0..1): the inverse
+/// of [`rgb_to_hsb`].
+pub fn hsb_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r + m, g + m, b + m]
+}
+
+/// HSL (hue in degrees 0..360, saturation and lightness 0..1) of RGB numbers 0..1, with no color
+/// conversion, as CSS Color 4 converts sRGB to HSL
+/// (<https://www.w3.org/TR/css-color-4/#rgb-to-hsl>). The hue is 0 while the saturation is
+/// powerless, and a color outside 0..1 that gives a negative saturation turns its hue by 180°. As in
+/// the specification's conversion, a lightness of 0.00001 or less, a lightness less than 0.00001
+/// below 1, or a saturation of 0.00001 or less reads as a gray.
+pub fn rgb_to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
+    const EPSILON: f32 = 1e-5;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let l = (max + min) / 2.0;
+    if d <= 0.0 {
+        return [0.0, 0.0, l];
+    }
+    let mut s = if l.abs() <= EPSILON || (1.0 - l).abs() < EPSILON { 0.0 } else { (max - l) / l.min(1.0 - l) };
+    let mut h = rgb_to_hsb([r, g, b])[0];
+    if s < 0.0 {
+        h += 180.0;
+        s = -s;
+    }
+    if s <= EPSILON {
+        return [0.0, 0.0, l];
+    }
+    let h = h.rem_euclid(360.0);
+    [if h >= 360.0 { 0.0 } else { h }, s, l]
+}
+
+/// RGB numbers 0..1 of HSL `[h, s, l]` (hue in degrees, saturation and lightness 0..1), as CSS
+/// Color 4 converts HSL to sRGB (<https://www.w3.org/TR/css-color-4/#hsl-to-rgb>): the inverse of
+/// [`rgb_to_hsl`]. A hue outside 0..360 wraps into that range before the conversion, so -120°
+/// gives the color of 240° and a hue of 10,000,000,000° the color of 280°. The specification's
+/// sample code uses JavaScript's remainder operator and gives a different color for a negative hue.
+pub fn hsl_to_rgb([h, s, l]: [f32; 3]) -> [f32; 3] {
+    let h = h.rem_euclid(360.0);
+    let a = s * l.min(1.0 - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.0).rem_euclid(12.0);
+        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    [f(0.0), f(8.0), f(4.0)]
+}
+
+/// `new` expressed in the colour model of `orig` ([`Color::in_model`]): results of colour operations
+/// (harmonies, blends, inversions, recolouring) keep the model of the colour they came from.
+pub fn keep_model(orig: Color, new: Color) -> Color {
+    new.in_model(orig.model())
+}
+
+/// What fills or strokes an object.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Paint {
+    #[default]
+    None,
+    Solid {
+        /// The colour shown: with a link, the swatch's colour at `tint` ([`Color::tinted`]).
+        color: Color,
+        /// Name of the global swatch this colour is linked to (edits to the swatch update it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swatch: Option<String>,
+        /// Tint of the linked swatch (0..1; 1 without a link): a spot tint prints this much of its
+        /// plate, and swatch edits keep it.
+        #[serde(default = "full_tint", skip_serializing_if = "is_full_tint")]
+        tint: f32,
+    },
+    Gradient(Box<GradientPaint>),
+    Pattern {
+        pattern: String,
+        /// Pattern space → document placement (Transform Patterns edits it; identity = tiles
+        /// anchored at the document origin).
+        #[serde(default, skip_serializing_if = "is_identity")]
+        xf: kurbo::Affine,
+    },
+}
+
+fn is_identity(a: &kurbo::Affine) -> bool {
+    *a == kurbo::Affine::IDENTITY
+}
+
+pub(crate) fn full_tint() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_full_tint(t: &f32) -> bool {
+    *t == 1.0
+}
+
+/// A tint as a whole percentage ("40" for 0.4).
+pub fn tint_percent(t: f32) -> f32 {
+    (t.clamp(0.0, 1.0) * 100.0).round()
+}
+
+impl Paint {
+    pub fn solid(c: Color) -> Self {
+        Paint::Solid { color: c, swatch: None, tint: 1.0 }
+    }
+    pub fn is_none(&self) -> bool {
+        matches!(self, Paint::None)
+    }
+    pub fn color(&self) -> Option<Color> {
+        match self {
+            Paint::Solid { color, .. } => Some(*color),
+            _ => None,
+        }
+    }
+    /// This stroke paint as the fill of the stroke's outline, so the outline looks as the stroke
+    /// did: without dither, which strokes ignore ([`GradientPaint::draws_as_pixels`]).
+    pub fn stroke_as_fill(&self) -> Paint {
+        match self {
+            Paint::Gradient(g) if g.gradient.dither => {
+                let mut g = g.clone();
+                g.gradient.dither = false;
+                Paint::Gradient(g)
+            }
+            p => p.clone(),
+        }
+    }
+    /// The Registration colour: 100% of every ink, linked to [`swatch::REGISTRATION`].
+    pub fn registration() -> Self {
+        Paint::Solid { color: Color::cmyk(1.0, 1.0, 1.0, 1.0), swatch: Some(swatch::REGISTRATION.into()), tint: 1.0 }
+    }
+    /// Is this a colour linked to the Registration swatch (it prints on every plate)?
+    pub fn is_registration(&self) -> bool {
+        matches!(self, Paint::Solid { swatch: Some(s), .. } if s == swatch::REGISTRATION)
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Paint::None => "None".into(),
+            Paint::Solid { color, swatch: Some(n), tint } if *tint < 1.0 => format!("{n} {}% ({})", tint_percent(*tint), color.to_hex()),
+            Paint::Solid { color, swatch: Some(n), .. } => format!("{n} ({})", color.to_hex()),
+            Paint::Solid { color, .. } => color.to_hex(),
+            Paint::Gradient(g) => format!("{} gradient", g.gradient.kind.label()),
+            Paint::Pattern { pattern, .. } => format!("pattern {pattern}"),
+        }
+    }
+    /// Apply `f` to the colours of this paint that can link to a swatch (a solid colour, each
+    /// gradient stop) with their link and tint; `f` returns true when it changed them. A colour
+    /// left without a link gets tint 1, and a stop left without one also loses its process plates
+    /// ([`GradientStop::plates`], which print with a linked spot tint). A freeform gradient's
+    /// points, which it draws from, go through `f` too, as unlinked colours (a link `f` gives them
+    /// is dropped). Returns whether anything changed.
+    pub fn map_links(&mut self, f: &mut dyn FnMut(&mut Color, &mut Option<String>, &mut f32) -> bool) -> bool {
+        let mut one = |c: &mut Color, link: &mut Option<String>, tint: &mut f32| {
+            let changed = f(c, link, tint);
+            if link.is_none() {
+                *tint = 1.0;
+            }
+            changed
+        };
+        match self {
+            Paint::Solid { color, swatch, tint } => one(color, swatch, tint),
+            Paint::Gradient(g) => {
+                let stops = g.gradient.stops.iter_mut().fold(false, |ch, s| {
+                    let changed = one(&mut s.color, &mut s.swatch, &mut s.tint);
+                    let unplated = s.swatch.is_none() && s.plates.take().is_some();
+                    changed | unplated | ch
+                });
+                let points =
+                    g.freeform.iter_mut().flat_map(|ff| ff.points.iter_mut()).fold(false, |ch, p| one(&mut p.color, &mut None, &mut 1.0) | ch);
+                stops | points
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hue_below_360() {
+        let h = Color::Rgb { r: 1.0, g: 0.0, b: 1e-7 }.to_hsb()[0];
+        assert!((0.0..360.0).contains(&h), "hue {h}");
+    }
+
+    #[test]
+    fn hex_roundtrip() {
+        let c = Color::from_hex("#ff8000").unwrap();
+        assert_eq!(c.to_hex(), "#ff8000");
+        assert_eq!(Color::from_hex("#fff").unwrap().to_hex(), "#ffffff");
+        assert_eq!(Color::from_hex("zz"), None);
+    }
+
+    #[test]
+    fn hex_rejects_sign_characters() {
+        for bad in ["#+1+2+3", "+f+f+f", "#-1-2-3", "#+12+34+56", "#+f+f+f+f", "#12345+"] {
+            assert_eq!(Color::from_hex(bad), None, "{bad}");
+        }
+        assert_eq!(Color::from_hex("#123"), Color::from_hex("#112233"));
+    }
+
+    #[test]
+    fn hsb_roundtrip() {
+        for hex in ["#ff0000", "#00ff00", "#0000ff", "#336699", "#ffffff", "#000000", "#c0ffee"] {
+            let c = Color::from_hex(hex).unwrap();
+            let [h, s, v] = c.to_hsb();
+            assert_eq!(Color::from_hsb(h, s, v).to_hex(), hex, "{hex}");
+        }
+    }
+
+    /// The HSL examples of CSS Color 4, section 7 (<https://www.w3.org/TR/css-color-4/#the-hsl-notation>),
+    /// the first six rows, and two hues outside 0..360 that wrap into that range.
+    #[test]
+    fn hsl_follows_css_color_4() {
+        for (hsl, hex) in [
+            ([0.0, 1.0, 0.5], "#ff0000"),
+            ([120.0, 1.0, 0.5], "#00ff00"),
+            ([120.0, 1.0, 0.25], "#008000"),
+            ([120.0, 1.0, 0.75], "#80ff80"),
+            ([240.0, 1.0, 0.5], "#0000ff"),
+            ([60.0, 1.0, 0.5], "#ffff00"),
+            ([360.0, 1.0, 0.5], "#ff0000"),
+            ([-120.0, 1.0, 0.5], "#0000ff"),
+        ] {
+            let [r, g, b] = hsl_to_rgb(hsl);
+            assert_eq!(Color::rgb(r, g, b).to_hex(), hex, "{hsl:?}");
+        }
+        let [h, s, l] = rgb_to_hsl([1.0, 0.5, 0.0]);
+        assert!((h - 30.0).abs() < 1e-4 && (s - 1.0).abs() < 1e-6 && (l - 0.5).abs() < 1e-6, "{h} {s} {l}");
+        let [h, s, l] = rgb_to_hsl(Color::rgb8(255, 128, 0).to_rgb_uncalibrated());
+        assert!((h - 30.0).abs() < 0.2 && (s - 1.0).abs() < 1e-6 && (l - 0.5).abs() < 1e-3, "{h} {s} {l}");
+        // A gray has no hue: the hue is 0 and the saturation 0, at any lightness.
+        for v in [0.0, 0.25, 0.5, 1.0] {
+            assert_eq!(rgb_to_hsl([v, v, v]), [0.0, 0.0, v]);
+        }
+        // Black and white keep any hue and saturation they are given.
+        assert_eq!(hsl_to_rgb([200.0, 0.7, 0.0]), [0.0, 0.0, 0.0]);
+        assert_eq!(hsl_to_rgb([200.0, 0.7, 1.0]), [1.0, 1.0, 1.0]);
+        // A color past the gamut that gives a negative saturation turns its hue by 180°.
+        let [h, s, _] = rgb_to_hsl([1.2, 1.5, 1.4]);
+        assert!(s > 0.0 && (h - (160.0 + 180.0)).abs() < 1e-3, "{h} {s}");
+        // A huge hue wraps before the channels are worked out: 10,000,000,000° is 280°.
+        let (huge, wrapped) = (hsl_to_rgb([10_000_000_000.0, 1.0, 0.5]), hsl_to_rgb([280.0, 1.0, 0.5]));
+        assert!((0..3).all(|i| (huge[i] - wrapped[i]).abs() < 1e-6), "{huge:?} {wrapped:?}");
+    }
+
+    /// The 216 web colors go to HSL and back to the same 8-bit color.
+    #[test]
+    fn hsl_roundtrip() {
+        let steps = [0x00, 0x33, 0x66, 0x99, 0xcc, 0xff];
+        for r in steps {
+            for g in steps {
+                for b in steps {
+                    let c = Color::rgb8(r, g, b);
+                    let [h, s, l] = rgb_to_hsl(c.to_rgb_uncalibrated());
+                    assert!((0.0..360.0).contains(&h) && (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&l), "{}", c.to_hex());
+                    let back = hsl_to_rgb([h, s, l]).map(|v| (v * 255.0).round() as u8);
+                    assert_eq!(back, [r, g, b], "{}", c.to_hex());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cmyk_conversions() {
+        assert_eq!(Color::cmyk(0.0, 0.0, 0.0, 1.0).to_rgb_uncalibrated(), [0.0, 0.0, 0.0]);
+        assert_eq!(Color::cmyk(1.0, 0.0, 0.0, 0.0).to_rgb_uncalibrated(), [0.0, 1.0, 1.0]);
+        // Managed display: paper is white, 100% cyan is a press cyan (not #00ffff).
+        assert_eq!(Color::cmyk(0.0, 0.0, 0.0, 0.0).to_hex(), "#ffffff");
+        let [r, g, b] = Color::cmyk(1.0, 0.0, 0.0, 0.0).to_rgb();
+        assert!(r < 0.2 && g > 0.5 && b > 0.8, "{r} {g} {b}");
+        let k = Color::rgb(1.0, 0.0, 0.0).to_cmyk();
+        assert_eq!(k, [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn gray_is_ink() {
+        assert_eq!(Color::gray(0.0).to_hex(), "#ffffff");
+        assert_eq!(Color::gray(1.0).to_hex(), "#000000");
+    }
+
+    #[test]
+    fn complement_and_invert() {
+        assert_eq!(Color::rgb(1.0, 0.0, 0.0).complement().to_hex(), "#00ffff");
+        assert_eq!(Color::rgb(1.0, 0.0, 0.0).invert().to_hex(), "#00ffff");
+    }
+
+    #[test]
+    fn complement_keeps_the_model() {
+        assert_eq!(Color::rgb(1.0, 0.0, 0.0).complement_keep_model(), Color::rgb(0.0, 1.0, 1.0));
+        // Same as turning the hue by 180° for RGB.
+        let c = Color::rgb8(204, 102, 51);
+        assert_eq!(c.complement_keep_model().to_hex(), c.complement().to_hex());
+        assert_eq!(Color::cmyk(0.0, 1.0, 1.0, 0.2).complement_keep_model(), Color::cmyk(1.0, 0.0, 0.0, 0.2));
+        assert_eq!(Color::gray(0.3).complement_keep_model(), Color::gray(0.3));
+        assert_eq!(Color::gray(0.25).invert_keep_model(), Color::gray(0.75));
+        assert!(matches!(Color::cmyk(0.0, 1.0, 1.0, 0.0).invert_keep_model(), Color::Cmyk { .. }));
+        assert_eq!(Color::rgb(1.0, 1.0, 0.0).invert_keep_model(), Color::rgb(0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn colours_convert_between_models_and_keep_them() {
+        use cms::Model;
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        assert_eq!(red.in_model(Model::Cmyk), Color::cmyk(0.0, 1.0, 1.0, 0.0));
+        assert_eq!(red.in_model(Model::Rgb), red, "already RGB: unchanged");
+        assert_eq!(Color::gray(0.25).in_model(Model::Gray), Color::gray(0.25));
+        assert_eq!(Color::WHITE.in_model(Model::Gray), Color::gray(0.0));
+        assert_eq!(keep_model(Color::cmyk(0.1, 0.2, 0.3, 0.0), red).model(), Model::Cmyk);
+        assert_eq!(keep_model(Color::gray(0.5), red).model(), Model::Gray);
+        assert_eq!(keep_model(red, Color::rgb(0.0, 0.5, 1.0)), Color::rgb(0.0, 0.5, 1.0));
+    }
+
+    #[test]
+    fn tints_scale_inks_and_mix_rgb_toward_white() {
+        let close = |a: Color, b: Color| {
+            let v = |c: Color| match c {
+                Color::Cmyk { c, m, y, k } => vec![c, m, y, k],
+                Color::Rgb { r, g, b } => vec![r, g, b],
+                Color::Gray { k } => vec![k],
+                Color::Lab { l, a, b } => vec![l, a, b],
+            };
+            a.model() == b.model() && v(a).iter().zip(v(b)).all(|(x, y)| (x - y).abs() < 1e-6)
+        };
+        assert!(close(Color::cmyk(0.5, 1.0, 0.0, 0.2).tinted(0.4), Color::cmyk(0.2, 0.4, 0.0, 0.08)));
+        assert!(close(Color::gray(0.5).tinted(0.5), Color::gray(0.25)));
+        assert!(close(Color::rgb(1.0, 0.0, 0.5).tinted(0.4), Color::rgb(1.0, 0.6, 0.8)), "RGB mixes toward white");
+        assert!(close(Color::lab(40.0, 60.0, -20.0).tinted(0.25), Color::lab(85.0, 15.0, -5.0)), "Lab mixes toward paper white");
+        assert_eq!(Color::rgb(0.2, 0.4, 0.6).tinted(1.0), Color::rgb(0.2, 0.4, 0.6));
+        assert_eq!(Color::cmyk(0.3, 0.3, 0.3, 0.3).tinted(0.0), Color::cmyk(0.0, 0.0, 0.0, 0.0));
+        assert_eq!(Color::rgb(0.0, 0.0, 0.0).tinted(-1.0).to_hex(), "#ffffff", "clamped");
+        assert_eq!(tint_percent(0.404), 40.0);
+    }
+
+    #[test]
+    fn tints_serialize_only_below_full_and_read_old_files() {
+        let full = serde_json::to_string(&Paint::Solid { color: Color::gray(1.0), swatch: Some("Ink".into()), tint: 1.0 }).unwrap();
+        assert!(!full.contains("tint"), "{full}");
+        let old: Paint = serde_json::from_str(r#"{"type":"solid","color":{"model":"gray","k":1.0},"swatch":"Ink"}"#).unwrap();
+        assert_eq!(old, Paint::Solid { color: Color::gray(1.0), swatch: Some("Ink".into()), tint: 1.0 });
+        let t = Paint::Solid { color: Color::gray(0.4), swatch: Some("Ink".into()), tint: 0.4 };
+        let s = serde_json::to_string(&t).unwrap();
+        assert!(s.contains("\"tint\":0.4"), "{s}");
+        assert_eq!(serde_json::from_str::<Paint>(&s).unwrap(), t);
+        assert_eq!(t.label(), "Ink 40% (#999999)");
+    }
+
+    #[test]
+    fn mapping_links_resets_the_tint_of_unlinked_colours() {
+        let mut p = Paint::Solid { color: Color::gray(0.4), swatch: Some("Ink".into()), tint: 0.4 };
+        assert!(p.map_links(&mut |_, l, _| l.take().is_some()));
+        assert_eq!(p, Paint::solid(Color::gray(0.4)));
+        let mut g = Paint::Gradient(Box::new(GradientPaint::new(Gradient::default())));
+        g.map_links(&mut |_, l, t| {
+            *l = Some("Ink".into());
+            *t = 0.5;
+            true
+        });
+        let Paint::Gradient(g) = g else { panic!("a gradient") };
+        assert!(g.gradient.stops.iter().all(|s| s.swatch.as_deref() == Some("Ink") && s.tint == 0.5));
+    }
+
+    #[test]
+    fn mapping_links_drops_the_process_plates_of_unlinked_stops() {
+        let mut gradient = Gradient::default();
+        let ink = Color::cmyk(0.0, 0.4, 0.0, 0.0);
+        gradient.stops[0].swatch = Some("Ink".into());
+        (gradient.stops[0].color, gradient.stops[0].tint, gradient.stops[0].plates) = (ink, 0.4, Some([0.3, 0.0, 0.0, 0.0]));
+        let mut g = Paint::Gradient(Box::new(GradientPaint::new(gradient)));
+        // Unlinking the stop takes its plates with its tint and keeps the colour it shows.
+        assert!(g.map_links(&mut |_, l, _| l.take().is_some()));
+        let Paint::Gradient(gp) = &g else { panic!("a gradient") };
+        let st = &gp.gradient.stops[0];
+        assert_eq!((st.color, st.swatch.as_deref(), st.tint, st.plates), (ink, None, 1.0, None));
+        // A linked stop keeps its plates.
+        let mut linked = Gradient::default();
+        (linked.stops[0].swatch, linked.stops[0].plates) = (Some("Ink".into()), Some([0.3, 0.0, 0.0, 0.0]));
+        let mut l = Paint::Gradient(Box::new(GradientPaint::new(linked)));
+        assert!(!l.map_links(&mut |_, _, _| false));
+        let Paint::Gradient(lp) = &l else { panic!("a gradient") };
+        assert_eq!(lp.gradient.stops[0].plates, Some([0.3, 0.0, 0.0, 0.0]));
+        // An unlinked stop that still has plates loses them, and that counts as a change.
+        let mut stale = Gradient::default();
+        stale.stops[1].plates = Some([0.0, 0.0, 0.2, 0.0]);
+        let mut p = Paint::Gradient(Box::new(GradientPaint::new(stale)));
+        assert!(p.map_links(&mut |_, _, _| false));
+        let Paint::Gradient(pp) = &p else { panic!("a gradient") };
+        assert!(pp.gradient.stops.iter().all(|s| s.plates.is_none()));
+    }
+
+    #[test]
+    fn lab_colours_serialize_with_their_tag_and_keep_their_model() {
+        let c = Color::lab(52.5, 70.0, -30.0);
+        let s = serde_json::to_string(&c).unwrap();
+        assert_eq!(s, r#"{"model":"lab","l":52.5,"a":70.0,"b":-30.0}"#);
+        assert_eq!(serde_json::from_str::<Color>(&s).unwrap(), c);
+        assert_eq!((c.model(), c.model_name()), (cms::Model::Lab, "Lab"));
+        assert_eq!(c.complement_keep_model(), Color::lab(52.5, -70.0, 30.0));
+        assert_eq!(c.invert_keep_model().model(), cms::Model::Lab);
+        // Results of colour operations on a Lab colour stay Lab, and the conversion is exact.
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let Color::Lab { l, a, b } = keep_model(c, red) else { panic!("Lab") };
+        assert!((l - 54.29).abs() < 0.1 && (a - 80.8).abs() < 0.3 && (b - 69.9).abs() < 0.3, "{l} {a} {b}");
+        assert_eq!(keep_model(c, red).to_hex(), "#ff0000");
+        assert_eq!(Color::lab(100.0, 0.0, 0.0).to_hex(), "#ffffff");
+        assert_eq!(Color::lab(0.0, 0.0, 0.0).to_rgb_uncalibrated(), [0.0; 3]);
+    }
+
+    #[test]
+    fn paint_serde() {
+        let p = Paint::solid(Color::rgb8(10, 20, 30));
+        let s = serde_json::to_string(&p).unwrap();
+        assert!(s.contains("\"type\":\"solid\""));
+        assert_eq!(serde_json::from_str::<Paint>(&s).unwrap(), p);
+    }
+}

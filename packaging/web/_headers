@@ -1,0 +1,19 @@
+# Netlify / Cloudflare Pages header rules (see HOSTING.md). Other hosts: set the same headers.
+/*
+  X-Content-Type-Options: nosniff
+
+/*.wasm
+  Content-Type: application/wasm
+
+/vectorcraft-web-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/index.html
+  Cache-Control: no-cache
+
+/vectorcraft-plugin-worker*
+  Cache-Control: no-cache
+
+/fonts/*
+  Content-Type: font/ttf
+  Cache-Control: public, max-age=31536000, immutable
