@@ -1,459 +1,402 @@
 <h1 align="center">SickustrationEX</h1>
 
 <p align="center">
-  <b>The vector illustration app with an AI that redraws your images as real, editable vector art.</b><br>
-  VectorCraft's full Rust vector editor, plus Baidu's <a href="https://huggingface.co/baidu/Unlimited-SVG">Unlimited-SVG</a> image-to-SVG model,
-  run in Rust inside the app on your own NVIDIA GPU.
+  <b>The vector illustration app with an AI that redraws your pictures as real, editable vector art.</b><br>
+  A full vector editor plus Baidu's Unlimited-SVG image-to-SVG model, run in Rust inside the app,<br>
+  on your own NVIDIA GPU. No cloud, no account, no credits, no Python, no model server.
 </p>
 
 <p align="center">
-  <img alt="Built on VectorCraft" src="https://img.shields.io/badge/built%20on-VectorCraft-e8573f?style=flat-square">
-  <img alt="AI: Unlimited-SVG" src="https://img.shields.io/badge/AI-Unlimited--SVG%203B-2f7bf5?style=flat-square">
-  <img alt="Model runs on NVIDIA RTX" src="https://img.shields.io/badge/model%20on-NVIDIA%20RTX-76b900?style=flat-square&logo=nvidia&logoColor=white">
-  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
-</p>
-
-## ⚡ What's new in SickustrationEX
-
-**AI Redraw** (Object › Image Trace › AI Redraw). Select a placed image and the model *redraws* it:
-it writes the SVG a designer might have drawn, with clean shapes, strokes, gradients and text, and
-the result lands lined up with the image as one group of ordinary editable objects, in one undo step.
-
-| | Image Trace (VectorCraft) | AI Redraw (SickustrationEX) |
-|---|---|---|
-| How | Follows the image's colour edges | A 3B vision-language model writes the SVG |
-| Speed | Instant, on any computer | Seconds to minutes on an NVIDIA GPU; much slower on the CPU |
-| Best for | Photos, posterized looks, exact edges | Logos, icons, diagrams, charts, UI, illustrations |
-| Output | Paths per colour | Structured art: shapes, strokes, gradients, text |
-
-- **All Rust, in the app**: the model (vision encoders, mixture-of-experts decoder, tokenizer) runs in-process on Candle, with no Python and no server. Candle's CUDA kernels are the only code that isn't Rust.
-- Runs off the UI thread: the status bar and progress window count the tokens as the model writes, with Cancel and Continue in Background.
-- Edit › Preferences › AI Redraw sets the model folder and Creativity (0 for logos, about 0.6 for photos).
-- Agents get it too: `imageTrace.aiRedraw` over MCP, the control channel, scripts and the CLI.
-
-### Get the model and run it (once)
-
-```sh
-hf download baidu/Unlimited-SVG                                # about 6.7 GB
-cargo run --release -p vectorcraft --features ai-native-cuda   # NVIDIA GPU (CUDA toolkit installed)
-```
-
-Without `ai-native-cuda` the model runs on the CPU. Full details and limits:
-[docs/ai-redraw.md](docs/ai-redraw.md).
-
----
-
-<p align="center"><sub>SickustrationEX is built on VectorCraft by the ArtCraft team. Everything below is VectorCraft's own README.</sub></p>
-
-<p align="center">
-  <a href="https://getartcraft.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
-      <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg" width="200">
-    </picture>
-  </a>
-</p>
-
-
-<p align="center">
-  <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.vectorcraft.png" width="128" height="128" alt="VectorCraft icon: an engraved dragon on a red tile">
-</p>
-
-<h2 align="center">VectorCraft</h2>
-
-<p align="center">
-  <b>Vector illustration; an open-source, modern vector art application, built in pure Rust.</b>
-</p>
-
-<p align="center">
-  A fast, open-source vector illustration workflow. It runs natively on
-  macOS, Windows, Linux and FreeBSD, and in the browser via WebAssembly. Built by the ArtCraft team.
-</p>
-
-<p align="center">
-  <img alt="Status: in active development" src="https://img.shields.io/badge/status-in%20active%20development-e8573f?style=flat-square">
-  <img alt="Written in pure Rust" src="https://img.shields.io/badge/pure-Rust-b83a24?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Runs on macOS, Windows, Linux, FreeBSD and the web" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD%20%C2%B7%20Web-555555?style=flat-square">
+  <img alt="Rust and CUDA" src="https://img.shields.io/badge/Rust-%2B%20CUDA%20kernels-b7410e?style=flat-square&logo=rust">
+  <img alt="Runs locally on NVIDIA RTX" src="https://img.shields.io/badge/runs%20on-NVIDIA%20RTX-76b900?style=flat-square&logo=nvidia&logoColor=white">
+  <img alt="CPU fallback" src="https://img.shields.io/badge/no%20GPU%3F-CPU%20fallback-555555?style=flat-square">
+  <img alt="AI: Unlimited-SVG 3B" src="https://img.shields.io/badge/AI-Unlimited--SVG%203B-2f7bf5?style=flat-square">
+  <img alt="No Python" src="https://img.shields.io/badge/Python-none-3a3a3a?style=flat-square&logo=python&logoColor=white">
   <img alt="MCP server for agents" src="https://img.shields.io/badge/agents-MCP%20server-555555?style=flat-square">
-  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
-  <br>
-  <a href="https://sonarcloud.io/project/overview?id=storytold_vectorcraft"><img alt="Scanned by SonarCloud" src="https://img.shields.io/badge/Scanned_by-SonarCloud-4b9fd5?style=flat-square&logo=sonarqubecloud&logoColor=white"></a>
-  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/storytold/vectorcraft?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3a3a3a?style=flat-square">
+  <img alt="Status: alpha, no release yet" src="https://img.shields.io/badge/status-alpha%2C%20build%20from%20source-d69e2e?style=flat-square">
+  <a href="https://github.com/CodyChuGit/SickustrationEX/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/CodyChuGit/SickustrationEX?style=flat-square&logo=github"></a>
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/artcraft"><img alt="Join the ArtCraft community on Discord" src="https://img.shields.io/badge/Join%20us%20on%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="40"></a>
+  <a href="#-at-a-glance">At a glance</a> ·
+  <a href="#-install">Install</a> ·
+  <a href="#-install-with-an-agent">Agent install</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-will-it-run-on-my-computer">Your computer</a> ·
+  <a href="#-the-model">The model</a> ·
+  <a href="#%EF%B8%8F-how-it-works">How it works</a> ·
+  <a href="#-faq">FAQ</a>
 </p>
 
 <p align="center">
-  <a href="https://getartcraft.com/apps/vectorcraft"><b>VectorCraft on getartcraft.com</b></a> ·
-  <a href="https://getartcraft.com/">ArtCraft</a> ·
-  <a href="https://getartcraft.com/apps">All Crafting Apps</a>
+  💿 <a href="https://elasticstage.com/soundcloud/releases/whorehaus-ketamine-album"><b>Support me by buying my album</b></a>
+  · or <a href="https://music.apple.com/us/artist/whorehaus/6817717768">listen to my album on Apple Music</a>
+  · or on <a href="https://open.spotify.com/album/2ONFHybxfXt6XBqiMP5YQB">Spotify</a>
 </p>
 
 <br>
 
 <p align="center">
-  <img src="docs/images/shot-1-neon.png" alt="VectorCraft editing the Neon Drive poster: the title is selected, the Appearance panel shows the settings of its live Outer Glow, and the Properties panel shows its character settings" width="100%">
-  <br><sub><b>Neon Drive</b>: a Pathfinder-cut sun, live Outer Glow on the type and grid, and clipping masks · <code>examples/neon-drive.vectorcraft</code></sub>
+  <img src="docs/images/shot-1-neon.png" alt="The editor with the Neon Drive poster open: the title is selected, the Appearance panel shows its live Outer Glow, and the Properties panel shows its character settings" width="100%">
+  <br>
+  <sub><b>The editor underneath</b>: a full vector illustration app, with AI Redraw added to <b>Object › Image Trace</b>.</sub>
 </p>
 
-> [!NOTE]
-> **ArtCraft is a community of artists from all walks of life.** Digital, generative, music,
-> games &mdash; if you make things, you're one of us. **[Come say hi on Discord](https://discord.gg/artcraft).**
+<br>
 
-<p align="center">
-  <a href="#a-look-around">A look around</a> ·
-  <a href="#made-in-vectorcraft">Made in VectorCraft</a> ·
-  <a href="#why-vectorcraft">Why VectorCraft</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#status">Status</a> ·
-  <a href="#downloads">Downloads</a> ·
-  <a href="#the-crafting-apps">The Crafting Apps</a> ·
-  <a href="#license-and-credits">License</a>
-</p>
+## ⚡ At a glance
 
-## A look around
+SickustrationEX is a full vector illustration editor (Pen and Bézier editing, shape booleans,
+live effects, gradients, type, artboards, SVG, PDF and more) with one AI tool built in: **AI
+Redraw**. Select a placed picture, and the model *redraws* it. Rather than tracing colour edges,
+it writes the SVG a designer might have drawn, with real shapes, strokes, gradients and text. That
+SVG lands as ordinary editable objects, lined up with the picture, in one undo step.
+
+| | |
+|---|---|
+| **What you get** | **AI Redraw**: a picture becomes clean, structured vector art. Classic Image Trace is still there beside it |
+| **Where it runs** | In the app, on your own NVIDIA RTX card (CUDA build); any computer can run it on the CPU, slowly |
+| **What it doesn't need** | No cloud, no account, no credits, no Python, no vLLM, no model server |
+| **The model** | [baidu/Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG): 3B mixture of experts, MIT, downloaded once by you (6.7 GB) |
+| **The engine** | Our own Rust port of the model on [Candle](https://github.com/huggingface/candle). Candle's CUDA kernels are the only code that isn't Rust |
+| **Status** | Alpha. No release yet: build from source ([install](#-install)). The first full-weights GPU run is in progress |
+| **Licence** | MIT or Apache-2.0 (the `unlimited-svg` engine crate is Apache-2.0 only). The model keeps its own licence (MIT) |
+
+- 🎨 **Real vector art, not a trace.** Shapes, strokes, gradients and text the way a person would draw them, ready to edit.
+- 🦀 **All Rust.** Vision encoders, mixture-of-experts decoder, KV cache, sampling and tokenizer in Rust; C and C++ are gone from the AI's dependencies.
+- 🔒 **Local.** The picture never leaves your computer: the model reads it from memory and writes the SVG in the same process.
+- 🤖 **Agent-ready.** AI Redraw is a command (`imageTrace.aiRedraw`), so the menu, scripts, the CLI and the MCP server all drive the same thing.
+
+## 🚀 Install
+
+There is no packaged release yet, so you build it from source. It takes a few minutes the first time.
+
+### What you need
+
+| | **PC with an NVIDIA RTX card** (recommended) | **Any computer** (CPU) |
+|---|---|---|
+| **Chip** | NVIDIA RTX 30, 40 or 50 series (BF16); 24 GB or more is best ([why](#-will-it-run-on-my-computer)) | Any 64-bit CPU, 32 GB of RAM or more |
+| **System** | Windows 10 or 11 x64, or Linux x86_64 | Windows, Linux or macOS |
+| **Toolchain** | [Rust](https://rustup.rs), Git, and the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) 12.8 or newer (`nvcc`; 12.8+ is needed for RTX 50 cards). On Windows, the Visual Studio C++ build tools, which `nvcc` uses | [Rust](https://rustup.rs) and Git |
+| **Disk** | About 7 GB for the model, plus the build | The same |
+
+### 1. Get the model (once)
+
+```sh
+pip install -U "huggingface_hub[cli]"   # or any other way to get the hf tool
+hf download baidu/Unlimited-SVG         # about 6.7 GB, into the Hugging Face cache
+```
+
+The app finds the newest copy in the Hugging Face cache by itself. To keep it somewhere else, use
+`hf download baidu/Unlimited-SVG --local-dir D:\models\Unlimited-SVG` and set that folder in
+**Edit › Preferences › AI Redraw › Model Folder**.
+
+### 2. Build and run
+
+```sh
+git clone https://github.com/CodyChuGit/SickustrationEX
+cd SickustrationEX
+
+cargo run --release -p vectorcraft --features ai-native-cuda   # NVIDIA GPU
+cargo run --release -p vectorcraft                             # CPU only
+```
+
+On Windows, run the GPU build from an **x64 Native Tools Command Prompt for VS** so that `nvcc`
+finds the C++ compiler. On an RTX 50-series card, `set CUDA_COMPUTE_CAP=120` first if the build
+picks the wrong GPU architecture.
+
+### 3. Redraw something
+
+1. **File › Place** a logo, icon, chart, diagram or illustration.
+2. Select it and choose **Object › Image Trace › AI Redraw**.
+3. The model loads on the first redraw (it stays loaded for the next) and writes the SVG off the
+   UI thread. The status bar counts the tokens as it goes, and **Esc** cancels.
+4. The redraw replaces the picture as one group named **AI Redraw**. **Edit › Undo** brings the picture back.
+
+<details>
+<summary><b>Check the model end to end without the app</b> (prints the load time and tokens per second)</summary>
+
+```sh
+# Windows: set NAME=value instead of NAME=value before the command
+UNLIMITED_SVG_DIR=~/.cache/huggingface/hub/models--baidu--Unlimited-SVG/snapshots/<rev> \
+UNLIMITED_SVG_IMAGE=logo.png UNLIMITED_SVG_OUT=logo.svg \
+cargo test --release -p unlimited-svg --features cuda -- --nocapture the_model_redraws
+```
+
+</details>
+
+## 🤖 Install with an agent
+
+Open a coding agent (Claude Code, Codex, or any agent with a terminal) and paste this:
+
+```text
+Build SickustrationEX from https://github.com/CodyChuGit/SickustrationEX, following the README's
+Install section. Run nvidia-smi first: with an NVIDIA RTX card, check that the CUDA Toolkit 12.8
+or newer and (on Windows) the Visual Studio C++ build tools are installed, and build with
+--features ai-native-cuda; without one, build for the CPU. Download baidu/Unlimited-SVG with
+hf download, run the end-to-end model check from the README, and tell me the tokens per second.
+```
+
+The agent can drive the app afterwards too, because AI Redraw is a command:
+
+```sh
+vectorcraft-cli run --in poster.vectorcraft \
+  --cmd imageTrace.aiRedraw --params '{"id": 42, "creativity": 0}' \
+  --export poster-redrawn.svg
+
+vectorcraft-cli mcp --automation-read-root ~/art --automation-write-root ~/art   # every command, AI Redraw included, for an MCP agent
+```
+
+## ✨ Features
+
+### AI Redraw
+
+**Object › Image Trace › AI Redraw** sends the selected picture through the model and places what
+it draws:
+
+1. **Prepared like the model was trained.** The picture is flattened onto white, scaled to fit
+   and centred on a gray 2048 × 2048 canvas, the same way the model card prepares it.
+2. **Redrawn in the app.** Unlimited-SVG reads the canvas and writes SVG source, often more than
+   10,000 tokens of it, on a background thread. The progress window counts the tokens and offers
+   **Cancel**, which stops the model at once, and **Continue in Background**.
+3. **Lined up and editable.** The SVG is cut to the part of the canvas the picture filled,
+   imported like a placed SVG, and transformed to sit exactly where the picture was (rotation and
+   scale included). It lands as one group named **AI Redraw**, clipped to the picture's box. Use
+   `keepImage` to keep the picture underneath for comparison.
+
+| | Image Trace | AI Redraw |
+|---|---|---|
+| **How** | Follows the picture's colour edges | A 3B vision-language model writes the SVG |
+| **Speed** | Instant, on any computer | Seconds to minutes on an NVIDIA GPU; much slower on the CPU |
+| **Best for** | Photos, posterized looks, exact edges | Logos, icons, diagrams, charts, UI and flat illustrations |
+| **Output** | Paths per colour | Structured art: shapes, strokes, gradients, text |
+
+### Settings
+
+**Edit › Preferences › AI Redraw** (also `prefs.set`):
+
+| Setting | Key | What it does | Default |
+|---|---|---|---|
+| **Model Folder** | `aiRedrawModelFolder` | The downloaded model; empty uses the newest copy in the Hugging Face cache | empty |
+| **Creativity** | `aiRedrawCreativity` | The sampling temperature, 0 to 1. Use 0 to 0.3 for logos, diagrams and charts, and 0.5 to 0.8 for photos and painted scenes | `0` |
+
+### For agents and scripts
+
+```json
+{"command": "imageTrace.aiRedraw", "params": {"id": 42, "creativity": 0.6, "keepImage": true}}
+```
+
+Without `svg`, the command runs the model and waits for the answer. With `svg`, which can be the
+model's answer or any SVG, it only frames and places it. That works in the web build too. It
+replies `{id, framing, characters, warnings}`. Full details: [`docs/ai-redraw.md`](docs/ai-redraw.md).
+
+## 💻 Will it run on my computer?
+
+The engine computes in **BF16 on an NVIDIA GPU** and **F32 on the CPU**. To stay close to the
+reference model, it keeps F32 copies of some layers next to the BF16 weights, so it needs more
+memory than the 6.7 GB download.
+
+| Setup | What to expect | Status |
+|---|---|---|
+| **RTX 5090** (32 GB) | The reference card; everything fits | 🟡 first full-weights run in progress |
+| **RTX 3090 / 4090** (24 GB) | Expected to fit; long answers grow the cache | ⚪ not tested yet |
+| **12–16 GB cards** | Probably too small with the F32 copies; a lean mode without them is on the roadmap | ⚪ not tested yet |
+| **CPU** (32 GB+ RAM) | Works anywhere, F32; a complex redraw can take a long time | 🟢 runs; the whole pipeline is tested on a small random-weight model in the test suite |
+| **Mac** | CPU only for now (the GPU path is CUDA) | 🟡 CPU build |
+
+Speed numbers will go here once the 5090 run is in. Until then, run the end-to-end check above to
+see your own tokens per second.
+
+## 🧠 The model
+
+| | |
+|---|---|
+| **Model** | [baidu/Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG), by Baidu's ERNIE multimodal team |
+| **What it is** | A fine-tune of [DeepSeek-OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR): a SAM ViT-B and CLIP-L vision encoder, a projector, and a DeepSeek-V2 mixture-of-experts decoder (64 experts, 6 per token) |
+| **Size** | 3B parameters, one 6.7 GB safetensors file, BF16 |
+| **Input** | One 2048 × 2048 view, prompt `<image> SVG:` |
+| **Output** | SVG source, up to 30,000 tokens |
+| **Licence** | MIT |
+| **Files the app reads** | `config.json`, `tokenizer.json` and the one `.safetensors` file |
+
+## 🏗️ How it works
+
+```mermaid
+flowchart LR
+    A["Editor · CLI · MCP"] --> B["imageTrace.aiRedraw"]
+    B --> C["Prepare<br/>2048² canvas"]
+    C --> D["unlimited-svg<br/>Rust + Candle (CUDA or CPU)"]
+    M[("Model folder")] -.-> D
+    D --> E["SVG"]
+    E --> F["Framed, placed,<br/>one undo step"]
+```
+
+- **The engine is ours, in Rust.** [`crates/unlimited-svg`](crates/unlimited-svg) is the
+  DeepSeek-OCR network that Unlimited-SVG uses, adapted from
+  [deepseek-ocr.rs](https://github.com/TimmyOVO/deepseek-ocr.rs) and cut down to this one model:
+  SAM and CLIP vision encoders, projector, MoE decoder, KV cache and sampling. The weights are
+  read safely without a memory map. Generation can stop between tokens, so Cancel is instant.
+- **No C or C++ in the AI path.** The tokenizer is built without its default features, so neither
+  Oniguruma (C) nor esaxx (C++) is compiled, and it uses a pure-Rust regex engine instead. The only
+  non-Rust code is Candle's CUDA kernels, in a CUDA build.
+- **Everything is a command.** `imageTrace.aiRedraw` has parameter docs, tests and undo, like every
+  other command in the editor, and the menu runs it on a background thread.
+- **Never block, never crash.** A missing model, a cut-off answer or a picture under a distortion
+  becomes a sentence in the app, and the document stays as it was.
+
+Start with [`docs/ai-redraw.md`](docs/ai-redraw.md) for the details, and see
+[`crates/unlimited-svg/NOTICE.md`](crates/unlimited-svg/NOTICE.md) for what changed from the upstream port.
+
+## 🖌️ The editor underneath
+
+Everything [VectorCraft](https://github.com/storytold/vectorcraft) does is still here: the Pen,
+Direct Selection and Bézier editing, exact shape booleans and Shape Builder, live effects and
+Appearance, gradients and meshes, type, artboards, symbols, 3D Revolve, SVG, PDF and PDF-compatible
+`.ai` import and export, and a JSON control channel and MCP server for agents.
 
 <table>
 <tr>
 <td width="50%" valign="top">
   <img src="docs/images/shot-2-ribbons.png" alt="Three live blend ribbons clipped to the artboard, one selected with its key paths showing; the Layers panel lists the clip group, the blends and the selected blend's two key paths" width="100%">
-  <p align="center"><sub><b>Live Blends and Layers</b>: editable key paths, smooth colour, every object a row</sub></p>
+  <p align="center"><sub><b>Live Blends and Layers</b></sub></p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/images/shot-4-bezier.png" alt="Direct Selection tool showing anchor points and Bézier handles on a crescent built with Pathfinder, with the contextual task bar below it" width="100%">
-  <p align="center"><sub><b>Pen and Direct Selection</b>: real Bézier anchors and handles, plus a contextual task bar</sub></p>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-6-revolve.png" alt="A still life of a vase, a bowl, a sphere and a bottle made with 3D Revolve; the vase is selected and the Revolve dialog shows its rotation, cap and view settings beside the rotation gizmo" width="100%">
-  <p align="center"><sub><b>3D Revolve</b>: smooth vector shading, caps and a rotation gizmo · <code>examples/still-life.vectorcraft</code></sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-7-dimensions.png" alt="A bracket drawing in the light theme with linear, angular, diameter and radius dimensions; the Dimension tool is active and the Properties panel shows the selected dimension's units, precision and style" width="100%">
-  <p align="center"><sub><b>Dimension tool</b>: lengths, angles and radii that follow the art they measure · <code>examples/bracket-drawing.vectorcraft</code></sub></p>
+  <img src="docs/images/shot-4-bezier.png" alt="Direct Selection tool showing anchor points and Bézier handles on a crescent built with shape booleans, with the contextual task bar below it" width="100%">
+  <p align="center"><sub><b>Pen and Direct Selection</b></sub></p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/images/shot-5-perspective.png" alt="Two lit building facades drawn on the left and right planes of a two-point perspective grid at sunset, with the Perspective Selection tool and the Plane Switching Widget" width="100%">
-  <p align="center"><sub><b>Perspective Grid</b>: art attached to its planes stays editable in perspective · <code>examples/perspective-city.vectorcraft</code></sub></p>
+  <img src="docs/images/shot-6-revolve.png" alt="A still life of a vase, a bowl, a sphere and a bottle made with 3D Revolve; the vase is selected and the Revolve dialog shows its settings beside the rotation gizmo" width="100%">
+  <p align="center"><sub><b>3D Revolve</b></sub></p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/images/shot-3-sheet.png" alt="Four artboards in the light UI theme: Pathfinder, Gradient Mesh, radial Repeat and Envelope Distort" width="100%">
-  <p align="center"><sub><b>Multiple artboards, light theme</b>: Pathfinder · Gradient Mesh · live radial Repeat · Envelope Distort · <code>examples/feature-sheet.vectorcraft</code></sub></p>
+  <img src="docs/images/shot-7-dimensions.png" alt="A bracket drawing in the light theme with linear, angular, diameter and radius dimensions; the Dimension tool is active and the Properties panel shows the selected dimension's settings" width="100%">
+  <p align="center"><sub><b>Dimension tool</b></sub></p>
 </td>
 </tr>
 </table>
 
-## Made in VectorCraft
+The full feature list, file formats and platform notes are in upstream's
+[README](https://github.com/storytold/vectorcraft#readme).
 
-Every piece below was built entirely through VectorCraft's command API, the same one the MCP server
-exposes to agents, and exported by VectorCraft's own renderer. The source files are in
-[`examples/`](examples).
+## 🗺️ Roadmap
 
-<table>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/art-neon-drive.png" alt="Neon Drive synthwave poster: a striped orange sun setting between purple mountains over a glowing pink grid" width="100%">
-  <p align="center"><sub><b>Neon Drive</b>: synthwave poster with glowing type and grid</sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/dusk-poster.png" alt="Dusk poster: a gradient sky with stars and birds, a glowing sun behind layered purple mountains and pine trees" width="100%">
-  <p align="center"><sub><b>Dusk</b>: gradient sky, glowing sun, layered mountains</sub></p>
-</td>
-</tr>
-<tr>
-<td colspan="2" valign="top">
-  <img src="docs/images/art-ribbons.png" alt="Live Blends: three wide ribbons blending yellow to pink and teal to purple, crossing over a dark background" width="100%">
-  <p align="center"><sub><b>Live Blends</b>: 70 steps, smooth colour, editable spines</sub></p>
-</td>
-</tr>
-<tr>
-<td colspan="2" valign="top">
-  <img src="docs/images/art-still-life.png" alt="Still life: a teal vase, a coral bowl, a white sphere and a mustard bottle on a warm table, all made with 3D Revolve" width="100%">
-  <p align="center"><sub><b>Still Life</b>: four revolved profiles with smooth vector shading</sub></p>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/art-repeat.png" alt="Radial Repeat mandala: teal petals around a coral center, ringed by yellow dots" width="100%">
-  <p align="center"><sub><b>Radial Repeat</b>: a live mandala</sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/art-envelope.png" alt="Envelope Distort: rainbow stripes and the word WARP bent into a waving flag" width="100%">
-  <p align="center"><sub><b>Envelope Distort</b>: striped type warped into a flag</sub></p>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/art-mesh.png" alt="Gradient Mesh: three softly shaded purple, pink and cyan spheres on a dark background" width="100%">
-  <p align="center"><sub><b>Gradient Mesh</b>: shaded spheres</sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/art-pathfinder.png" alt="Pathfinder: a purple gradient crescent moon and three orange stars on a peach background" width="100%">
-  <p align="center"><sub><b>Pathfinder</b>: a crescent and stars from exact booleans</sub></p>
-</td>
-</tr>
-</table>
+- [x] AI Redraw: picture in, editable vector art out, lined up, in one undo step
+- [x] The model in Rust in the app: no Python, no vLLM, no server
+- [x] No C or C++ in the AI's dependencies; CUDA kernels are the only non-Rust code
+- [x] Cancel that stops the model between tokens
+- [x] The whole pipeline tested on a small random-weight model, in F32 and BF16
+- [ ] **First full-weights run on an RTX 5090**, with measured speed and memory (in progress)
+- [ ] A lean memory mode without the F32 copies, for 12–16 GB cards
+- [ ] Live preview: draw the SVG on the canvas as the model writes it
+- [ ] Packaged releases for Windows and Linux, with SickustrationEX's own name and icon
+- [ ] A one-click model download in the Help menu
 
-## Why VectorCraft
+## ❓ FAQ
 
-- **Familiar.** A familiar layout, tools, menus, panels and shortcuts: the Pen, Direct Selection,
-  Pathfinder, Smart Guides, Appearance, Swatches, Layers and more. You already know how to use it.
-- **Fast.** Multithreaded SIMD rendering off the UI thread. 20,000 shapes render in about 27 ms at
-  full retina resolution while the interface stays at 120 fps.
-- **Robust.** Exact curve booleans (no "cannot perform operation"), unlimited undo via structural
-  sharing, and property-tested file round trips.
-- **Open.** A documented native format (`.vectorcraft`, JSON), first-class SVG, PDF (and
-  PDF-compatible `.ai`) import and export, PNG/JPEG/WebP export, Export for Screens, and SVGZ,
-  templates, GIF, TIFF and BMP on open.
-- **Agent-native.** Every menu item, tool gesture, panel and dialog can be driven over a JSON
-  control channel and an **MCP server**, so Claude and other agents can draw, edit and export the
-  way a person does.
-- **Everywhere.** One codebase for the desktop apps and the same UI in the browser.
+<details>
+<summary><b>Does anything go to the cloud?</b></summary>
 
-## Quick start
+Your pictures don't. AI Redraw runs in the app's own process: the model is read from your own
+folder, the picture is handed to it in memory, and the SVG comes back the same way. There is no
+account, no telemetry and no credit counter. The only download is the model itself, which you
+fetch from Hugging Face once with `hf download`.
 
-For posters and sewing patterns, see [Print a large poster across multiple pages](docs/print-tiling.md).
+</details>
 
-```sh
-git clone https://github.com/storytold/vectorcraft
-cd vectorcraft
+<details>
+<summary><b>Do I need Python, vLLM or a server?</b></summary>
 
-cargo run --release -p vectorcraft                          # desktop app
-cargo run --release -p vectorcraft -- examples/dusk-poster.vectorcraft
-cargo run --release -p vectorcraft -- --control 7979        # + JSON control channel
-cargo run --release -p vectorcraft-cli -- mcp               # MCP server (stdio)
-cargo run --release -p vectorcraft-cli -- run --in examples/ribbons.vectorcraft --export out.pdf   # headless batch
-cargo run --release -p vectorcraft-cli -- bench examples/neon-drive.vectorcraft                   # render timing
-cargo xtask bundle                                        # dist/VectorCraft.app (macOS)
-cd apps/vectorcraft-web && trunk build --release            # web build → dist/web
-cargo xtask ci                                            # fmt, clippy, tests, layering, wasm, vendor names
-```
+No. The model runs in Rust inside the app. (An early version asked a vLLM server; that path is gone.)
 
-For text and custom letter shapes, see [Typography and Custom Lettering](docs/typography-lettering.md).
+</details>
 
-Japanese fonts come from [storytold/craft-fonts](https://github.com/storytold/craft-fonts), an optional
-build input (releases always use it): `CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p vectorcraft` (an absolute path).
-Without it, Japanese text uses the installed system fonts. See [`docs/development.md`](docs/development.md#fonts-craft-fonts-optional-build-input).
+<details>
+<summary><b>I don't have an NVIDIA card. Can I still use it?</b></summary>
 
-On machines with two graphics processors, VectorCraft renders on the power-saving (integrated) one by default on
-Windows and macOS, and on the one the desktop runs on under Linux. To choose, use **Preferences › Performance ›
-Graphics Processor** and restart. If a graphics processor can't show the window, VectorCraft starts again on the
-next one. To pick one when starting the app, set `WGPU_POWER_PREF=high` (or `low`), or `WGPU_ADAPTER_NAME` to part of
-its name, such as `WGPU_ADAPTER_NAME=nvidia` (see [`docs/development.md`](docs/development.md#desktop-graphics-processor)).
+Yes. Build without `--features ai-native-cuda` and the model runs on the CPU in F32. It gives the
+same kind of result, only much more slowly. Classic Image Trace stays instant on any computer.
 
-On native Wayland, winit 0.30 does not deliver dropped files. To open an SVG, use File › Open;
-to place artwork in the current document, copy and paste the file in a file manager. For file
-drag-and-drop, set **Preferences › Performance › Linux Display Server** to **X11 (XWayland)** and restart, or start
-the app with `WAYLAND_DISPLAY= vectorcraft`: the window then opens through XWayland, where drops work
-(see [`docs/development.md`](docs/development.md#linux-wayland-and-x11)).
+</details>
 
-On Linux with Wayland, under KDE Plasma 6.3 or later and under GNOME, VectorCraft can't get a drawing tablet's pen
-input on native Wayland yet (#491, #2028). When a pen is attached as VectorCraft starts, the window opens through
-XWayland, where the pen works as a mouse and the app reads its pressure (#4967; `VECTORCRAFT_NATIVE_WAYLAND=1` keeps
-Wayland). For a pen attached later, set the same preference to **X11 (XWayland)** and restart, or start the app with
-`WAYLAND_DISPLAY= vectorcraft` (see [`docs/development.md`](docs/development.md#linux-wayland-and-x11)).
+<details>
+<summary><b>Why did a redraw fail with "no complete &lt;svg&gt; element"?</b></summary>
 
-### Use it from Claude Code and other agents
+Very complex pictures can need more than the model's 30,000-token limit, so the answer is cut off.
+Nothing in the document changes. Crop the picture to the part you need, or simplify it, and try again.
 
-The MCP client starts `vectorcraft-cli` itself; register it by its absolute path (`cargo install --path
-apps/vectorcraft-cli --locked` from the repository root puts it in Cargo's `bin` folder, and release packages
-ship it beside the app).
+</details>
 
-To let the agent work in the open VectorCraft window, turn on agents in *Edit › Preferences › AI Integrations*
-(*Let AI agents use this window* and Allow Agent Control on) and register plain `mcp`:
+<details>
+<summary><b>Which pictures work best?</b></summary>
 
-```sh
-claude mcp add vectorcraft -- /absolute/path/to/vectorcraft-cli mcp
-```
+Logos, icons, diagrams, charts, UI mock-ups and flat illustrations, with Creativity at 0. For
+photos and painted scenes, raise Creativity to about 0.6, or use Image Trace. The model card warns
+that output varies, so check text and fine detail.
 
-To run without a window and keep the agent to one project's files, give both folders, as existing absolute
-paths:
+</details>
 
-```sh
-claude mcp add vectorcraft-headless -- /absolute/path/to/vectorcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
-```
+<details>
+<summary><b>Is it an Illustrator replacement?</b></summary>
 
-The details are in [`docs/mcp.md`](docs/mcp.md) and [`docs/control-protocol.md`](docs/control-protocol.md).
+No. SickustrationEX is a fork of [VectorCraft](https://github.com/storytold/vectorcraft), the
+open-source vector editor by the [ArtCraft](https://github.com/storytold) team. The editor is their
+project, and responsibility for it lies with the original repository. This fork makes no claim of
+ownership of, or association with, Adobe Illustrator; the name is only used to describe the kind of
+workflow it follows.
 
-## Status
+The additions in this fork are AI Redraw and its Rust engine. They are open source, and the model
+they run keeps its own licence (MIT).
 
-VectorCraft is under active development. [**ROADMAP.md**](ROADMAP.md) has the stage, the numbers by dimension
-and what's next; [`docs/target-app-parity.md`](docs/target-app-parity.md) the full parity assessment and
-[`docs/gaps.md`](docs/gaps.md) the ranked list of what's missing.
+</details>
 
-**Where we are (2026-11-30): alpha.** About 96% of core menu items, tools, effects and formats exist
-(99.9% of menu items do something), feature depth is ~79%, and we estimate ~65% ready for real work for a mainstream illustrator (~67% across all tracked features): everyday
-vector illustration is close to usable: drawing and path tools,
-Pathfinder and Shape Builder, paint, gradients, appearance and transparency, type with styles, threading and Hebrew/Arabic bidirectional layout, and
-files (SVG, PDF and PDF-compatible `.ai` with PDF/X, legacy version 7 `.ai` keeping layers, groups and type, EPS, DXF, EMF/WMF, raster formats, PSD out, PSD/PSB opened with their layers and placed as their merged image, JPEG XL in, Print, Package).
-Affinity documents (`.af` from Affinity 3, `.afdesign`, `.afpub` and, by their content, `.afphoto` from Affinity 1 and 2) open
-and place natively: layers, groups, artboards and pages, curves and shapes, fills, gradients and strokes, clipping
-and masks, text with each paragraph's indents, spacing and leading, tables (as text frames and lines), master
-pages, shadows, glows, outlines and overlays, embedded Affinity documents and images, with what didn't come in
-(adjustments, blurs, bevels, brushes…) listed in the import warning; a file whose native data can't be read opens as its embedded preview, saying why. VectorCraft
-doesn't write Affinity files. Current `.af` validation includes 33 pinned files, native save/reload
-and every-board SVG/PDF/PSD export, with fixes for Affinity 3 artboards, source-backed JPEGs and text runs.
-[Scope and limits](crates/affinity/README.md); [source audit and remaining gaps](docs/affinity-validation.md).
-The interface
-speaks English, German, Japanese, Korean, Vietnamese, Traditional and Simplified Chinese, Spanish, French, Hungarian, Italian, Polish, Brazilian Portuguese, Russian, Swedish, Ukrainian, Finnish, Bulgarian, Greek, Czech, Georgian and Catalan;
-[localization-parity.md](docs/localization-parity.md) has the details.
-The scores are self-assessed from our code against public documentation;
-[target-app-parity.md](docs/target-app-parity.md#how-this-was-measured-2026-10-10) explains how far to trust them.
+## 🤝 Contributing
 
-All 57 approximated Photoshop-style raster filters are available. The Effect Gallery includes filter thumbnails and an in-dialog preview.
+Issues and pull requests are welcome on
+[CodyChuGit/SickustrationEX](https://github.com/CodyChuGit/SickustrationEX). New contributors and
+agents: start with [`AGENTS.md`](AGENTS.md), then [`docs/ai-redraw.md`](docs/ai-redraw.md). If
+SickustrationEX saves you a subscription, a ⭐ helps other people find it.
 
-**What's missing:**
-- reliable exchange of .ai files (layer structure in real files; the editing copy a save writes keeps live effects only on paths, compound paths and groups that qualify (at most a fill and a stroke, a non-zero fill rule when filled, no large canvas) and whose appearance and effects the art-style writer supports (see [docs/file-format-parity.md](docs/file-format-parity.md)), leaves out other objects' effects other than geometry effects, and writes live objects as their art);
-- an interaction-fidelity pass covering every tool's modifiers and small behaviours;
-- the rest of 3D and Materials (Adobe Substance materials, adding or deleting materials, shadows from lights after the first, ray-traced rendering, Turntable; the base material's Roughness and Metallic are built; see [docs/three-d.md](docs/three-d.md));
-- CJK composition for vertical type (vertical type itself has initial support, with a Japanese interface);
-- scripting, and the rest of Variables (image and graph kinds, dataset import);
-- generative AI features.
+## 🙏 Credits
 
-**Where we're going:** next is the interaction-fidelity pass, `.ai` files from real users and start-up stability,
-alongside the raster-effects package; then type, recent additions and 3D. The ranked list is in
-[`docs/gaps.md`](docs/gaps.md).
+- **[ArtCraft](https://github.com/storytold) and the VectorCraft contributors**, full credit. The
+  whole editor is theirs; SickustrationEX adds AI Redraw on top.
+- **Baidu's ERNIE multimodal team** for [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG),
+  the model that does the redrawing.
+- **[DeepSeek](https://huggingface.co/deepseek-ai)** for DeepSeek-OCR, the architecture Unlimited-SVG is built on.
+- **[TimmyOVO](https://github.com/TimmyOVO) and the [deepseek-ocr.rs](https://github.com/TimmyOVO/deepseek-ocr.rs)
+  contributors** for the Rust port of DeepSeek-OCR that our engine is adapted from.
+- **[Hugging Face](https://github.com/huggingface)** for [Candle](https://github.com/huggingface/candle)
+  and [tokenizers](https://github.com/huggingface/tokenizers), and the
+  [fancy-regex](https://github.com/fancy-regex/fancy-regex) authors for the pure-Rust regex engine.
+- **Meta** for SAM, and **OpenAI** for CLIP, the vision encoders inside the model.
+- **Our lord and savior Jensen Huang**, for CUDA. 🙏
 
-**Workspace:** `crates/{geom, color, doc, pathops, text, effects, three-d, trace, brush, render, svg, pdf, eps, cad, metafile, format, tools, engine, ui-egui, mcp, testkit}`
-and `apps/{vectorcraft, vectorcraft-cli, vectorcraft-web}`. The egui frontend is its own crate, so
-the UI can be swapped without touching the engine.
+## License
 
-Agent and contributor rules are the shared rules in
-[`AGENTS.md`](AGENTS.md), which also lists the checks for the crates you change; [`docs/development.md`](docs/development.md#robustness-vectorcraft-never-crashes)
-explains how VectorCraft avoids crashing, and [`docs/releasing.md`](docs/releasing.md) how releases are built,
-signed and published. Every bundled asset is listed with its licence in [`ASSETS.md`](ASSETS.md).
+SickustrationEX is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
+option, like upstream (the `unlimited-svg` engine crate is Apache-2.0 only, as an adaptation of
+deepseek-ocr.rs). The VectorCraft code is Copyright (c) 2026 ArtCraft Team and the VectorCraft
+contributors; this fork's additions are Copyright (c) 2026 [Cody Chu](https://github.com/CodyChuGit)
+and the other SickustrationEX contributors, each in their own contributions. Required notices are
+in [NOTICE](NOTICE). Bundled fonts, icons and images keep their own licences, listed in
+[ASSETS.md](ASSETS.md).
 
-## Downloads
+**Forking or reusing this code?** You're welcome to, commercially or not, under either licence.
+Under MIT, keep the copyright and permission notice; under Apache-2.0, keep the licence, mark the
+files you change, and carry over the notices in [NOTICE](NOTICE) that apply to what you distribute.
+The model weights have their own terms. Public attribution to SickustrationEX by Cody Chu, with a
+link to <https://github.com/CodyChuGit/SickustrationEX>, is appreciated but is not an additional
+licence requirement.
 
-**New to VectorCraft?** Download it from the [VectorCraft page on getartcraft.com](https://getartcraft.com/apps/vectorcraft). That's the easiest way to install it.
+Built on [VectorCraft](https://github.com/storytold/vectorcraft) by the ArtCraft team.
+SickustrationEX is an independent fork, not an official VectorCraft release, and is not made or
+endorsed by them. As upstream's [brand licence](docs/brand/LICENSE-brand.txt) asks of forks, this
+README does not use the ArtCraft name, wordmark or logos as its own. The app still carries
+VectorCraft's name and icon, and both will be replaced before any release.
 
-**Want a specific build or format?** On GitHub, the [latest release](https://github.com/storytold/vectorcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/vectorcraft/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
+Model weights are not part of this repository and keep their own licences.
 
-### Windows
-
-| Build | Installer | Portable |
-|---|---|---|
-| x64 (64-bit Intel/AMD) | `vectorcraft-<ver>-windows-x64.msi` | `vectorcraft-<ver>-windows-x64-portable.zip` |
-| arm64 (Snapdragon and other ARM PCs) | `vectorcraft-<ver>-windows-arm64.msi` | `vectorcraft-<ver>-windows-arm64-portable.zip` |
-
-For 32-bit Windows, [VectorCraft v0.22.0](https://github.com/storytold/vectorcraft/releases/tag/v0.22.0)
-was the last release with both an x86 MSI and portable ZIP.
-
-Installers and executables are code-signed.
-
-### macOS
-
-| Build | File | Notes |
-|---|---|---|
-| App, universal (Apple silicon + Intel) | `vectorcraft-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `vectorcraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
-
-### Linux
-
-| Format | x86_64 | aarch64 (ARM64) | Notes |
-|---|---|---|---|
-| AppImage | `vectorcraft-<ver>-linux-x86_64.AppImage` | `vectorcraft-<ver>-linux-aarch64.AppImage` | Runs anywhere; updates itself with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) (`.zsync` files) |
-| Flatpak | `vectorcraft-<ver>-linux-x86_64.flatpak` | `vectorcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>` |
-| Debian/Ubuntu | `vectorcraft-<ver>-linux-x86_64.deb` | `vectorcraft-<ver>-linux-aarch64.deb` | |
-| Fedora/RHEL/openSUSE | `vectorcraft-<ver>-linux-x86_64.rpm` | `vectorcraft-<ver>-linux-aarch64.rpm` | |
-| Arch Linux | `vectorcraft-<ver>-linux-x86_64.pkg.tar.zst` | `vectorcraft-<ver>-linux-aarch64.pkg.tar.zst` | |
-| Tarball | `vectorcraft-<ver>-linux-x86_64.tar.gz` | `vectorcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
-
-RISC-V (riscv64) packages are `vectorcraft-<ver>-linux-riscv64.deb`,
-`vectorcraft-<ver>-linux-riscv64.rpm`, and `vectorcraft-<ver>-linux-riscv64.tar.gz`.
-
-### FreeBSD
-
-Prebuilt FreeBSD release archives target FreeBSD 15.1 or newer; FreeBSD 14.x is not supported by these builds.
-
-| Build | File |
-|---|---|
-| x86_64 | `vectorcraft-<ver>-freebsd-x86_64.tar.gz` |
-| aarch64 (ARM64) | `vectorcraft-<ver>-freebsd-aarch64.tar.gz` |
-
-### Web (WebAssembly)
-
-| Build | File | Notes |
-|---|---|---|
-| Static site | `vectorcraft-web-<ver>.zip` | Runs in a browser with WebAssembly SIMD (Chrome/Edge 91, Firefox 89, Safari 16.4 or newer), see `packaging/web/README.md`; host it on any static server |
-
-## The Crafting Apps
-
-VectorCraft is one of the **Crafting Apps**: free, open-source creative tools from the
-[ArtCraft](https://getartcraft.com/) team, each written from scratch in Rust and each able to
-stand on its own.
-
-| | App | What it's for | Code | Learn more |
-|:-:|---|---|---|---|
-| <img src="https://raw.githubusercontent.com/storytold/photocraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.photocraft.png" alt="" width="32" height="32"> | **PhotoCraft** | Image editing: layers, masks, type and real PSD files | [GitHub](https://github.com/storytold/photocraft) | [Website](https://getartcraft.com/apps/photocraft) |
-| <img src="https://raw.githubusercontent.com/storytold/vectorcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.vectorcraft.png" alt="" width="32" height="32"> | **VectorCraft** | Vector illustration | [GitHub](https://github.com/storytold/vectorcraft) | [Website](https://getartcraft.com/apps/vectorcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/filmcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.filmcraft.png" alt="" width="32" height="32"> | **FilmCraft** | Video editing, color and sound | [GitHub](https://github.com/storytold/filmcraft) | [Website](https://getartcraft.com/apps/filmcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/lightcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.lightcraft.png" alt="" width="32" height="32"> | **LightCraft** | Photo library and raw development | [GitHub](https://github.com/storytold/lightcraft) | [Website](https://getartcraft.com/apps/lightcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/pdfcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.pdfcraft.png" alt="" width="32" height="32"> | **PdfCraft** | Reading, organizing and protecting PDFs | [GitHub](https://github.com/storytold/pdfcraft) | [Website](https://getartcraft.com/apps/pdfcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/effectcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.effectcraft.png" alt="" width="32" height="32"> | **EffectCraft** | Motion graphics and visual effects | [GitHub](https://github.com/storytold/effectcraft) | [Website](https://getartcraft.com/apps/effectcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/designcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.designcraft.png" alt="" width="32" height="32"> | **DesignCraft** | Page layout and publishing | [GitHub](https://github.com/storytold/designcraft) | [Website](https://getartcraft.com/apps/designcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/figcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.figcraft.png" alt="" width="32" height="32"> | **FigCraft** | Interface design and prototyping | [GitHub](https://github.com/storytold/figcraft) | [Website](https://getartcraft.com/apps/figcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/wordcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.wordcraft.png" alt="" width="32" height="32"> | **WordCraft** | Word processing and documents | [GitHub](https://github.com/storytold/wordcraft) | [Website](https://getartcraft.com/apps/wordcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/soundcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.soundcraft.png" alt="" width="32" height="32"> | **SoundCraft** | Audio recording and editing | [GitHub](https://github.com/storytold/soundcraft) | [Website](https://getartcraft.com/apps/soundcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/deckcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.deckcraft.png" alt="" width="32" height="32"> | **DeckCraft** | Presentations and slide decks | [GitHub](https://github.com/storytold/deckcraft) | [Website](https://getartcraft.com/apps/deckcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/cadcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.cadcraft.png" alt="" width="32" height="32"> | **CADCraft** | Computer-aided design | [GitHub](https://github.com/storytold/cadcraft) | [Website](https://getartcraft.com/apps/cadcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/gridcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.gridcraft.png" alt="" width="32" height="32"> | **GridCraft** | Spreadsheets and data | [GitHub](https://github.com/storytold/gridcraft) | [Website](https://getartcraft.com/apps/gridcraft) |
-| <img src="https://raw.githubusercontent.com/storytold/texturecraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.texturecraft.png" alt="" width="32" height="32"> | **TextureCraft** | 3D texture painting | [GitHub](https://github.com/storytold/texturecraft) | [Website](https://getartcraft.com/apps/texturecraft) |
-| <img src="https://raw.githubusercontent.com/storytold/craft-anything/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.craft-anything.png" alt="" width="32" height="32"> | **Craft Anything** | See how any software works, then build your own | [GitHub](https://github.com/storytold/craft-anything) | [Website](https://getartcraft.com/apps/craft-anything) |
-| <img src="https://raw.githubusercontent.com/tangency-labs/solidcraft/main/assets/icons/app/linux/exports/hicolor/64x64/apps/io.tangencylabs.solidcraft.png" alt="" width="32" height="32"> | **SolidCraft** | Parametric 3D CAD by Tangency Labs (community app) | [GitHub](https://github.com/tangency-labs/solidcraft) | |
-
-And [**ArtCraft**](https://getartcraft.com/) itself, our AI image and video studio for artists who want real control.
-
-<br>
-
-<p align="center">
-  <a href="https://discord.gg/artcraft"><img alt="Join the ArtCraft community on Discord" src="https://img.shields.io/badge/Join%20us%20on%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="40"></a>
-</p>
-
-<h3 align="center">Come make things with us</h3>
-
-<p align="center">
-  Our Discord is where artists of every kind hang out: people who paint, shoot, draw, cut film,
-  set type, and people still figuring out what they like to make. Share what you're working on,
-  ask for help, tell us what's broken, or tell us what you wish these tools could do.
-  Whatever your medium and however long you've been at it, you're welcome here.
-</p>
-
-<p align="center">
-  <a href="https://discord.gg/artcraft"><b>discord.gg/artcraft</b></a> ·
-  <a href="https://getartcraft.com/">getartcraft.com</a> ·
-  <a href="https://getartcraft.com/apps">The Crafting Apps</a> ·
-  <a href="https://getartcraft.com/apps/vectorcraft">VectorCraft</a>
-</p>
-
-## Star history
-
-[![Star History Chart](https://api.star-history.com/svg?repos=storytold/vectorcraft&type=Date&legend=top-left)](https://www.star-history.com/?repos=storytold%2Fvectorcraft&type=date&legend=top-left)
-
-## License and credits
-
-VectorCraft is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors. Required notices are in [NOTICE](NOTICE).
-
-Bundled fonts, icons, images and other assets keep their own open licenses; each one is listed
-with its author, source and license in [ASSETS.md](ASSETS.md). Release builds also embed the
-fonts of [craft-fonts](https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md) (Japanese,
-Simplified Chinese and Arabic faces; SIL Open Font License 1.1).
-
-The app icon (an engraved dragon on VectorCraft red, `#e8573f`) is the owner's original artwork; its
-palette and files are in [`assets/app-icon/`](assets/app-icon/README.md).
-
-The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
-ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as
-part of this repository and VectorCraft, under [`docs/brand/LICENSE-brand.txt`](docs/brand/LICENSE-brand.txt).
-Forks and modified versions must remove them.
-
-<p align="center">
-  <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.svg" width="28"></a><br>
-  <sub>Made by the <a href="https://getartcraft.com/">ArtCraft</a> team and community.</sub>
-</p>
+<sub>Adobe and Illustrator are trademarks or registered trademarks of Adobe Inc. in the United States and/or other countries. SickustrationEX is an independent, open-source project and is not affiliated with, sponsored by or endorsed by Adobe Inc.; these names are used only to describe the kind of workflow it follows. NVIDIA, RTX and CUDA are trademarks of NVIDIA Corporation.</sub>
