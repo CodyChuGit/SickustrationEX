@@ -42,9 +42,9 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/sx/hero.gif" alt="SickustrationEX with the Neon Drive poster open: the title, the sun, a mountain and the grid are selected one after another while the Properties panel follows each one, then the view zooms in and back out" width="100%">
+  <img src="docs/images/sx/hero.gif" alt="A still-life picture is placed in a new document, then Object, Image Trace opens on AI Redraw, the Unlimited-SVG command, and Edit, Preferences shows its AI Redraw page with the model folder and Creativity" width="100%">
   <br>
-  <sub><b>The editor underneath</b>: a full vector illustration app, with AI Redraw added to <b>Object › Image Trace</b>. Recorded in the app.</sub>
+  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, under <b>Object › Image Trace</b>. Place a picture, pick AI Redraw, and the model's SVG lands as editable shapes. Recorded in the app; a clip of the model's own output comes with the first full-weights run on an RTX 5090.</sub>
 </p>
 
 <br>
@@ -279,6 +279,10 @@ Everything [VectorCraft](https://github.com/storytold/vectorcraft) does is still
 Direct Selection and Bézier editing, exact shape booleans and Shape Builder, live effects and
 Appearance, gradients and meshes, type, artboards, symbols, 3D Revolve, SVG, PDF and PDF-compatible
 `.ai` import and export, and a JSON control channel and MCP server for agents.
+
+<p align="center">
+  <img src="docs/images/sx/editor.gif" alt="The Neon Drive poster: the title, the sun, a mountain and the grid are selected one after another while the Properties panel follows each one, then the view zooms in and back out" width="100%">
+</p>
 
 ### Live Blends
 
