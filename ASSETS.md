@@ -49,6 +49,14 @@ Generated-in-code art is original and has no file to list. This covers the defau
 | `docs/brand/artcraft-mark.svg` | ArtCraft team (project owner) | https://getartcraft.com/ | ArtCraft trademark, see docs/brand/LICENSE-brand.txt (not open source) | Used in README only; not shipped in the app |
 | `assets/app-icon/LICENSE.txt` | (licence/readme text) | VectorCraft | MIT OR Apache-2.0 |  |
 | `assets/app-icon/README.md` | (licence/readme text) | VectorCraft | MIT OR Apache-2.0 |  |
+| `assets/app-icon/si/si-1024.png` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si-128.png` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si-256.png` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si-macos-512.png` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si.icns` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si.ico` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/si.svg` | SickustrationEX contributors | Original "Si" tile, rendered by ShotoPhopEX's `packaging/icon-tile.py` (`assets/app-icon/si/README.md`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | SickustrationEX app icon |
+| `assets/app-icon/si/README.md` | (licence/readme text) | SickustrationEX | MIT OR Apache-2.0 |  |
 | `assets/app-icon/hicolor/128x128/apps/ai.storyteller.vectorcraft.png` | Project owner (ArtCraft team) | Original artwork drawn in ArtCraft for VectorCraft, vectorised and rendered by `packaging/icons.sh` | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | App icon (engraved dragon) |
 | `assets/app-icon/hicolor/16x16/apps/ai.storyteller.vectorcraft.png` | Project owner (ArtCraft team) | Original artwork drawn in ArtCraft for VectorCraft, vectorised and rendered by `packaging/icons.sh` | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | App icon (engraved dragon) |
 | `assets/app-icon/hicolor/24x24/apps/ai.storyteller.vectorcraft.png` | Project owner (ArtCraft team) | Original artwork drawn in ArtCraft for VectorCraft, vectorised and rendered by `packaging/icons.sh` | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | App icon (engraved dragon) |
@@ -441,6 +449,7 @@ Generated-in-code art is original and has no file to list. This covers the defau
 | `assets/icons/x.svg` | Lucide Icons and Contributors | https://lucide.dev (lucide-static v1.49.0; header kept in file) | ISC; derived from Feather, also MIT (`assets/icons/LICENSE-lucide.txt`) |  |
 | `assets/icons/zoom-in.svg` | Lucide Icons and Contributors | https://lucide.dev (lucide-static v1.49.0; header kept in file) | ISC; derived from Feather, also MIT (`assets/icons/LICENSE-lucide.txt`) |  |
 | `docs/images/dusk-poster.png` | VectorCraft contributors | Rendered by VectorCraft from `examples/dusk-poster.vectorcraft` | MIT OR Apache-2.0 |  |
+| `docs/images/si-logo.png` | SickustrationEX contributors | Copy of `assets/app-icon/si/si-256.png` for the README | MIT OR Apache-2.0 |  |
 | `examples/dusk-poster.vectorcraft` | VectorCraft contributors | Original artwork built through the VectorCraft command API | MIT OR Apache-2.0 |  |
 | `examples/dusk-poster.svg` | VectorCraft contributors | SVG export of the above | MIT OR Apache-2.0 |  |
 | `docs/images/shot-1-neon.png` | VectorCraft contributors | Screenshot of VectorCraft itself (VectorCraft/Lucide UI icons only), editing `examples/neon-drive.vectorcraft` | MIT OR Apache-2.0 |  |

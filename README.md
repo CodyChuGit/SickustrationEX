@@ -1,3 +1,7 @@
+<p align="center">
+  <img alt="SickustrationEX" src="docs/images/si-logo.png" width="120" height="120">
+</p>
+
 <h1 align="center">SickustrationEX</h1>
 
 <p align="center">
@@ -291,7 +295,7 @@ The full feature list, file formats and platform notes are in upstream's
 - [ ] **First full-weights run on an RTX 5090**, with measured speed and memory (in progress)
 - [ ] A lean memory mode without the F32 copies, for 12–16 GB cards
 - [ ] Live preview: draw the SVG on the canvas as the model writes it
-- [ ] Packaged releases for Windows and Linux, with SickustrationEX's own name and icon
+- [ ] Packaged releases for Windows and Linux, under SickustrationEX's own name
 - [ ] A one-click model download in the Help menu
 
 ## ❓ FAQ
@@ -394,8 +398,8 @@ licence requirement.
 Built on [VectorCraft](https://github.com/storytold/vectorcraft) by the ArtCraft team.
 SickustrationEX is an independent fork, not an official VectorCraft release, and is not made or
 endorsed by them. As upstream's [brand licence](docs/brand/LICENSE-brand.txt) asks of forks, this
-README does not use the ArtCraft name, wordmark or logos as its own. The app still carries
-VectorCraft's name and icon, and both will be replaced before any release.
+README does not use the ArtCraft name, wordmark or logos as its own. The app shows its own "Si" tile;
+it still carries VectorCraft's name in places, which will be replaced before any release.
 
 Model weights are not part of this repository and keep their own licences.
 

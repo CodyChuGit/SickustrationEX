@@ -16,8 +16,9 @@ pub fn is_nightly_version(version: &str) -> bool {
         && parts[3].strip_prefix('g').is_some_and(|sha| sha.len() == 12 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
-pub fn windows_icon_path(nightly: bool) -> &'static str {
-    if nightly { "../../assets/app-icon/vectorcraft-nightly.ico" } else { "../../assets/app-icon/vectorcraft.ico" }
+/// SickustrationEX ships one "Si" tile for both channels (`assets/app-icon/si/`).
+pub fn windows_icon_path(_nightly: bool) -> &'static str {
+    "../../assets/app-icon/si/si.ico"
 }
 
 #[cfg(test)]
@@ -25,9 +26,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_resource_uses_the_flavor_specific_icon_without_changing_stable() {
-        assert_eq!(windows_icon_path(false), "../../assets/app-icon/vectorcraft.ico");
-        assert_eq!(windows_icon_path(true), "../../assets/app-icon/vectorcraft-nightly.ico");
+    fn both_channels_use_the_si_tile() {
+        assert_eq!(windows_icon_path(false), "../../assets/app-icon/si/si.ico");
+        assert_eq!(windows_icon_path(true), windows_icon_path(false));
     }
 
     #[test]
