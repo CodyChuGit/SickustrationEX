@@ -450,6 +450,12 @@ Generated-in-code art is original and has no file to list. This covers the defau
 | `assets/icons/zoom-in.svg` | Lucide Icons and Contributors | https://lucide.dev (lucide-static v1.49.0; header kept in file) | ISC; derived from Feather, also MIT (`assets/icons/LICENSE-lucide.txt`) |  |
 | `docs/images/dusk-poster.png` | VectorCraft contributors | Rendered by VectorCraft from `examples/dusk-poster.vectorcraft` | MIT OR Apache-2.0 |  |
 | `docs/images/si-logo.png` | SickustrationEX contributors | Copy of `assets/app-icon/si/si-256.png` for the README | MIT OR Apache-2.0 |  |
+| `docs/images/sx/ai-redraw.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: a new document with the Si tile placed, Object › Image Trace › AI Redraw and Preferences › AI Redraw | MIT OR Apache-2.0 |  |
+| `docs/images/sx/bezier.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: `examples/feature-sheet.vectorcraft`, Direct Selection dragging a handle | MIT OR Apache-2.0 |  |
+| `docs/images/sx/blends.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: `examples/ribbons.vectorcraft`, key paths of a live blend moved | MIT OR Apache-2.0 |  |
+| `docs/images/sx/dimensions.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: `examples/bracket-drawing.vectorcraft`, the Dimension tool placing a dimension | MIT OR Apache-2.0 |  |
+| `docs/images/sx/hero.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: `examples/neon-drive.vectorcraft`, objects selected and the view zoomed | MIT OR Apache-2.0 |  |
+| `docs/images/sx/revolve.gif` | SickustrationEX contributors | Screen recording of SickustrationEX itself, driven through its control channel: `examples/still-life.vectorcraft`, the vase's Revolve dialog previewing new angles | MIT OR Apache-2.0 |  |
 | `examples/dusk-poster.vectorcraft` | VectorCraft contributors | Original artwork built through the VectorCraft command API | MIT OR Apache-2.0 |  |
 | `examples/dusk-poster.svg` | VectorCraft contributors | SVG export of the above | MIT OR Apache-2.0 |  |
 | `docs/images/shot-1-neon.png` | VectorCraft contributors | Screenshot of VectorCraft itself (VectorCraft/Lucide UI icons only), editing `examples/neon-drive.vectorcraft` | MIT OR Apache-2.0 |  |

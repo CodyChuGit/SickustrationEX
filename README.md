@@ -42,9 +42,9 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/shot-1-neon.png" alt="The editor with the Neon Drive poster open: the title is selected, the Appearance panel shows its live Outer Glow, and the Properties panel shows its character settings" width="100%">
+  <img src="docs/images/sx/hero.gif" alt="SickustrationEX with the Neon Drive poster open: the title, the sun, a mountain and the grid are selected one after another while the Properties panel follows each one, then the view zooms in and back out" width="100%">
   <br>
-  <sub><b>The editor underneath</b>: a full vector illustration app, with AI Redraw added to <b>Object › Image Trace</b>.</sub>
+  <sub><b>The editor underneath</b>: a full vector illustration app, with AI Redraw added to <b>Object › Image Trace</b>. Recorded in the app.</sub>
 </p>
 
 <br>
@@ -154,7 +154,15 @@ vectorcraft-cli mcp --automation-read-root ~/art --automation-write-root ~/art  
 
 ## ✨ Features
 
+Every clip was recorded in the real app, driven through its control channel. The editor clips play
+back at about real speed. A clip of the model itself redrawing a picture comes with the first
+full-weights run on the RTX 5090; until then this README shows only what has really run.
+
 ### AI Redraw
+
+<p align="center">
+  <img src="docs/images/sx/ai-redraw.gif" alt="The Si logo is placed as a picture, then Object, Image Trace and AI Redraw are opened in the menu, and Edit, Preferences shows the AI Redraw page with Model Folder and Creativity" width="100%">
+</p>
 
 **Object › Image Trace › AI Redraw** sends the selected picture through the model and places what
 it draws:
@@ -175,6 +183,19 @@ it draws:
 | **Speed** | Instant, on any computer | Seconds to minutes on an NVIDIA GPU; much slower on the CPU |
 | **Best for** | Photos, posterized looks, exact edges | Logos, icons, diagrams, charts, UI and flat illustrations |
 | **Output** | Paths per colour | Structured art: shapes, strokes, gradients, text |
+
+<details>
+<summary><b>How it feels in the app</b></summary>
+
+- **Object › Image Trace › AI Redraw** works on the selected picture or Image Trace object.
+- **The progress window** counts the tokens as the model writes them, with **Cancel** (stops the
+  model between tokens) and **Continue in Background**.
+- **The result** is one group named **AI Redraw**, clipped to the picture's box, in one undo step;
+  ungroup it and every shape is yours to edit.
+- **Edit › Preferences › AI Redraw** holds the two settings: the model folder and Creativity.
+- **No model yet?** The app says where to get it and leaves the document as it was.
+
+</details>
 
 ### Settings
 
@@ -259,28 +280,37 @@ Direct Selection and Bézier editing, exact shape booleans and Shape Builder, li
 Appearance, gradients and meshes, type, artboards, symbols, 3D Revolve, SVG, PDF and PDF-compatible
 `.ai` import and export, and a JSON control channel and MCP server for agents.
 
-<table>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-2-ribbons.png" alt="Three live blend ribbons clipped to the artboard, one selected with its key paths showing; the Layers panel lists the clip group, the blends and the selected blend's two key paths" width="100%">
-  <p align="center"><sub><b>Live Blends and Layers</b></sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-4-bezier.png" alt="Direct Selection tool showing anchor points and Bézier handles on a crescent built with shape booleans, with the contextual task bar below it" width="100%">
-  <p align="center"><sub><b>Pen and Direct Selection</b></sub></p>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-6-revolve.png" alt="A still life of a vase, a bowl, a sphere and a bottle made with 3D Revolve; the vase is selected and the Revolve dialog shows its settings beside the rotation gizmo" width="100%">
-  <p align="center"><sub><b>3D Revolve</b></sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/shot-7-dimensions.png" alt="A bracket drawing in the light theme with linear, angular, diameter and radius dimensions; the Dimension tool is active and the Properties panel shows the selected dimension's settings" width="100%">
-  <p align="center"><sub><b>Dimension tool</b></sub></p>
-</td>
-</tr>
-</table>
+### Live Blends
+
+<p align="center">
+  <img src="docs/images/sx/blends.gif" alt="Three live blend ribbons: one ribbon's key paths are moved up and down and its 70 steps follow at once, then the edit is undone" width="100%">
+</p>
+
+Move a key path and every step of the blend follows live, in smooth colour.
+
+### Pen and Direct Selection
+
+<p align="center">
+  <img src="docs/images/sx/bezier.gif" alt="Direct Selection on a crescent moon built with shape booleans: a Bézier handle is dragged out and around, and the curve reshapes as it moves" width="100%">
+</p>
+
+Every anchor and handle is there to grab; the curve redraws as you drag.
+
+### 3D Revolve
+
+<p align="center">
+  <img src="docs/images/sx/revolve.gif" alt="A still life made with 3D Revolve: the vase's Revolve dialog is open, its revolve angle is swept from 360 to 150 degrees and back, then its X rotation tilts the vase and returns" width="100%">
+</p>
+
+A path becomes a shaded 3D object; the angle and the view update the preview as you change them.
+
+### Dimension tool
+
+<p align="center">
+  <img src="docs/images/sx/dimensions.gif" alt="A bracket drawing: the Dimension tool measures the slot from end to end, the new 49.4 mm dimension is placed above it, and the Properties panel shows its settings" width="100%">
+</p>
+
+Two clicks and a third to place it: a live measurement, in the drawing's own units and style.
 
 The full feature list, file formats and platform notes are in upstream's
 [README](https://github.com/storytold/vectorcraft#readme).

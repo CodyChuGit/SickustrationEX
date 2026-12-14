@@ -396,6 +396,8 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                         // (#543: the "…" form asked for a preset's name in a text box).
                         cp("Make", "imageTrace.make", json!({"preset": "Default"})),
                         cp("Make and Expand", "imageTrace.makeAndExpand", json!({"preset": "Default"})),
+                        // Runs the image-to-SVG model off the UI thread (`ai_redraw_runs`).
+                        c("AI Redraw", crate::ai_redraw_runs::COMMAND),
                         c("Release", "imageTrace.release"),
                         c("Expand", "imageTrace.expand"),
                     ],
