@@ -3,13 +3,14 @@
 The first full runs of `baidu/Unlimited-SVG` (snapshot `cc45db73`) in the `unlimited-svg` crate on a GPU, made with
 `cargo test --release -p unlimited-svg --features cuda -- --nocapture the_model_redraws`, with
 `UNLIMITED_SVG_DIR`, `UNLIMITED_SVG_IMAGE` and `UNLIMITED_SVG_OUT` set for each picture. Each SVG here is the model's
-answer as it came out, unedited.
+answer as it came out, unedited. The test scales a picture to fit the 2048 canvas and pads it on gray, as the app
+and the model card do.
 
 | Picture | Input | Answer | Load | Tokens | Generation | Tokens/s | Peak VRAM |
 |---|---|---|---|---|---|---|---|
 | `assets/app-icon/si/si-1024.png` | 1024×1024 | [si-logo.svg](si-logo.svg) | 3.6 s | 362 | 13.6 s | 26.7 | 21.5 GB |
-| `docs/images/art-still-life.png` | 1200×771 | [still-life.svg](still-life.svg) | 2.8 s | 2 725 | 417.9 s | 6.5 | 21.3 GB |
-| `docs/images/dusk-poster.png` | 600×800 | [dusk-poster.svg](dusk-poster.svg) | 2.9 s | 1 719 | 179.9 s | 9.6 | 21.7 GB |
+| `docs/images/art-still-life.png` | 1200×771 | [still-life.svg](still-life.svg) | 3.2 s | 1 780 | 220.2 s | 8.1 | 21.9 GB |
+| `docs/images/dusk-poster.png` | 600×800 | [dusk-poster.svg](dusk-poster.svg) | 3.6 s | 1 699 | 257.3 s | 6.6 | 22.1 GB |
 
 "Load" is the weights loaded to the GPU (the file was already in the OS cache after the first run). "Generation" is the
 time from loading to the last token, including the image encoder. Peak VRAM is the card's whole memory use, sampled every
@@ -19,7 +20,7 @@ time from loading to the last token, including the image encoder. Peak VRAM is t
 
 - GPU: NVIDIA GeForce RTX 5090, 32 GB (compute capability 12.0, `CUDA_COMPUTE_CAP=120`)
 - Driver 621.24; CUDA toolkit 13.4 (V13.4.92); MSVC 2022 Build Tools; Windows 10 Pro
-- Source: `main` at `c930fc7`, plus the attention fix on this branch
+- Source: `main` at `c930fc7`, plus the attention fix and the padded test picture on this branch
 
 ## Problems found
 
@@ -31,7 +32,6 @@ time from loading to the last token, including the image encoder. Peak VRAM is t
    checks that the blocked result matches the whole-matrix one.
 2. **Build on CUDA 13 + MSVC.** `candle-kernels` fails to compile unless nvcc passes MSVC the standard preprocessor:
    `set NVCC_PREPEND_FLAGS=-Xcompiler /Zc:preprocessor`. This is a toolchain setting, not a code change.
-3. **Generation slows as the answer grows** (26.7 tokens/s at 362 tokens, 6.5 at 2 725), which suggests each new
-   token costs more than the last. Not investigated here.
-4. **The test stretches non-square pictures.** It uses `resize_exact` to the 2048 canvas, where the model card pads the
-   picture on a grey square, so `still-life.svg` and `dusk-poster.svg` are squashed versions of their pictures.
+3. **Generation is slow on longer answers**: 26.7 tokens/s for the logo's 362 tokens, 6.6 to 8.1 tokens/s for the
+   two pictures' 1 700 to 1 800 tokens. Length alone does not set the speed (the poster's slightly shorter answer
+   was the slower one), so the cause is not known yet. Not investigated here.
