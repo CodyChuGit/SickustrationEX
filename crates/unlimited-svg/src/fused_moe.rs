@@ -216,7 +216,8 @@ mod tests {
     /// The kernels agree with the tensor path on Unlimited-SVG's real layer sizes, random weights.
     #[test]
     fn the_fused_kernels_match_the_tensor_path() -> Result<()> {
-        let Ok(device) = Device::new_cuda(0) else { return Ok(()) };
+        // Built only with the `cuda` feature, which needs an NVIDIA GPU to run.
+        let device = Device::new_cuda(0)?;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/unlimited-svg-config.json");
         let cfg = crate::config::load_ocr_config(Some(&path))?.resolved_language_config()?;
         let (hidden, inter) = (cfg.hidden_size, cfg.moe_intermediate_size.unwrap_or(0));

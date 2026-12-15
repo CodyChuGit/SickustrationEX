@@ -294,7 +294,8 @@ mod tests {
     /// grown past its first buffer, and they hand back the same new cache row.
     #[test]
     fn the_fused_attention_matches_the_tensor_path() -> Result<()> {
-        let Ok(device) = Device::new_cuda(0) else { return Ok(()) };
+        // Built only with the `cuda` feature, which needs an NVIDIA GPU to run.
+        let device = Device::new_cuda(0)?;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/unlimited-svg-config.json");
         let cfg = crate::config::load_ocr_config(Some(&path))?.resolved_language_config()?;
         let (hidden, heads) = (cfg.hidden_size, cfg.num_attention_heads);
