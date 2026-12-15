@@ -24,6 +24,19 @@ fn rms_norm_stable(x: &Tensor, weight: &Tensor, eps: f32) -> Result<Tensor> {
     rms_norm_slow(&x_f32, &w_f32, eps).context("rms_norm f32 failed")
 }
 
+/// `x + delta` (or `x` alone) and its RMSNorm, in one launch of our kernel where it applies.
+fn add_rms_norm(x: &Tensor, delta: Option<&Tensor>, weight: &Tensor, eps: f32) -> Result<(Tensor, Tensor)> {
+    if let Some(fused) = crate::fused_ops::rms_norm(x, delta, weight, eps)? {
+        return Ok(fused);
+    }
+    let sum = match delta {
+        Some(delta) => add_stable(x, delta).context("residual add")?,
+        None => x.clone(),
+    };
+    let normed = rms_norm_stable(&sum, weight, eps)?;
+    Ok((sum, normed))
+}
+
 fn add_stable(a: &Tensor, b: &Tensor) -> Result<Tensor> {
     if matches!(a.dtype(), DType::F16 | DType::BF16) {
         let a_f32 = a.to_dtype(DType::F32)?;
@@ -94,9 +107,11 @@ impl<'a> TransformerBlock<'a> {
         use_cache: bool,
     ) -> Result<BlockOutput> {
         let residual = hidden_states;
-        let normed = rms_norm_stable(residual, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)?;
-
         let device = hidden_states.device();
+        let (_, normed) = profile::stage("layer.norms+residuals", device, || {
+            add_rms_norm(residual, None, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)
+        })?;
+
         let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
             attention_forward(
                 &normed,
@@ -106,10 +121,10 @@ impl<'a> TransformerBlock<'a> {
             )
             .context("attention forward failed")
         })?;
-        let hidden_states = add_stable(residual, &attn_out).context("residual add (attention)")?;
-
+        let (hidden_states, normed) = profile::stage("layer.norms+residuals", device, || {
+            add_rms_norm(residual, Some(&attn_out), &self.weights.post_attention_layernorm.weight, self.cfg.rms_norm_eps)
+        })?;
         let residual = &hidden_states;
-        let normed = rms_norm_stable(residual, &self.weights.post_attention_layernorm.weight, self.cfg.rms_norm_eps)?;
         let (mlp_hidden, aux_loss) = if is_low_precision(residual) {
             match &self.weights.mlp {
                 MlpWeights::Dense(dense) => {
@@ -124,7 +139,7 @@ impl<'a> TransformerBlock<'a> {
             (hidden_states, aux_loss)
         };
 
-        let output = add_stable(residual, &mlp_hidden).context("residual add (mlp)")?;
+        let output = profile::stage("layer.norms+residuals", device, || add_stable(residual, &mlp_hidden).context("residual add (mlp)"))?;
         let present = if use_cache { present_cache } else { None };
         Ok(BlockOutput { hidden_states: output, present_key_value: present, aux_loss })
     }
@@ -741,18 +756,11 @@ fn run_moe(layer_idx: usize, hidden_states: &Tensor, weights: &MoeWeights, cfg: 
     let token_count = batch * seq_len;
     let topk = num_experts_per_tok;
 
-    let fused = if token_count == 1 { crate::fused_moe::routed_experts(hidden_states, weights, cfg)? } else { None };
+    let fused = if token_count == 1 { crate::fused_moe::experts(hidden_states, weights, cfg)? } else { None };
     let combined = match fused {
-        Some(routed) => routed.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?,
-        None => routed_experts_tensor_path(layer_idx, hidden_states, weights, cfg, (n_routed, topk))?,
+        Some(out) => out.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?,
+        None => moe_tensor_path(layer_idx, hidden_states, weights, cfg, (n_routed, topk))?,
     };
-
-    let mut combined = combined;
-    if let Some(shared) = &weights.shared_experts {
-        let shared_out = run_dense_mlp_f32_keep(&hidden_states.to_dtype(DType::F32)?, shared, cfg)?.to_dtype(hidden_states.dtype())?;
-        let shared_out = shared_out.to_device(hidden_states.device())?;
-        combined = add_stable(&combined, &shared_out)?;
-    }
 
     Ok(MlpForwardOutput { hidden_states: combined, aux_loss: None })
 }
@@ -866,8 +874,25 @@ pub fn build_attention_bias(
     Ok(bias)
 }
 
+/// The chosen experts by their routing weights plus the shared experts, as tensor operations.
+pub(crate) fn moe_tensor_path(
+    layer_idx: usize,
+    hidden_states: &Tensor,
+    weights: &MoeWeights,
+    cfg: &DeepseekV2Config,
+    (n_routed, topk): (usize, usize),
+) -> Result<Tensor> {
+    let combined = routed_experts_tensor_path(layer_idx, hidden_states, weights, cfg, (n_routed, topk))?;
+    let Some(shared) = &weights.shared_experts else { return Ok(combined) };
+    profile::stage("moe.shared (inside moe)", hidden_states.device(), || {
+        let shared_out = run_dense_mlp_f32_keep(&hidden_states.to_dtype(DType::F32)?, shared, cfg)?.to_dtype(hidden_states.dtype())?;
+        let shared_out = shared_out.to_device(hidden_states.device())?;
+        add_stable(&combined, &shared_out)
+    })
+}
+
 /// The routed experts as tensor operations: any batch, any backend.
-pub(crate) fn routed_experts_tensor_path(
+fn routed_experts_tensor_path(
     layer_idx: usize,
     hidden_states: &Tensor,
     weights: &MoeWeights,

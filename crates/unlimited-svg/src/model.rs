@@ -1114,14 +1114,16 @@ impl DeepseekOcrModel {
                 break;
             }
             let token_index = usize::try_from(current).context("token id out of range while preparing decode embedding")?;
-            let mut decode_inputs = self
-                .language
-                .token_embedding_for_id(token_index)
-                .context("failed to gather embedding for decode token")?
-                .unsqueeze(0)?
-                .unsqueeze(0)?;
-            decode_inputs = cast_dtype_owned(decode_inputs, decode_input_dtype, "failed to cast decode input embedding")?;
             let device = self.device().clone();
+            let decode_inputs = crate::core::profile::stage("decode.embedding", &device, || {
+                let embedding = self
+                    .language
+                    .token_embedding_for_id(token_index)
+                    .context("failed to gather embedding for decode token")?
+                    .unsqueeze(0)?
+                    .unsqueeze(0)?;
+                cast_dtype_owned(embedding, decode_input_dtype, "failed to cast decode input embedding")
+            })?;
             let decode = crate::core::profile::stage("decode.step (whole)", &device, || {
                 self.forward(None, Some(&decode_inputs), None, None, None, None, None, Some(guard.cache()), true)
             })?;

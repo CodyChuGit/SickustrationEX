@@ -44,7 +44,7 @@
 <p align="center">
   <img src="docs/images/sx/hero.gif" alt="The Neon Drive poster as a picture on the left. On the right, Unlimited-SVG draws it as SVG in the order it wrote it: the gradient sky and stars, the striped sun, the mountains, the perspective grid, then the glowing NEON DRIVE title and the small lettering, while the SVG source streams underneath" width="100%">
   <br>
-  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, reads a picture and writes it out as SVG, one shape at a time: sky, stars, sun, mountains, grid, then the glowing title. This is the model's real, unedited answer from an RTX 5090 (2,055 tokens, about 11 s of generation), replayed in the order it wrote it. The result is editable vector art: gradients, a clip-path, a pattern of stars and live text.</sub>
+  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, reads a picture and writes it out as SVG, one shape at a time: sky, stars, sun, mountains, grid, then the glowing title. This is the model's real, unedited answer from an RTX 5090 (2,055 tokens, about 5 s of generation), replayed in the order it wrote it. The result is editable vector art: gradients, a clip-path, a pattern of stars and live text.</sub>
 </p>
 
 <br>
@@ -243,20 +243,21 @@ memory than the 6.7 GB download.
 
 | Setup | What to expect | Status |
 |---|---|---|
-| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: a detailed poster in 10–20 s (about 150–200 tokens/s) |
+| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: a detailed poster in 5–7 s (about 400 tokens/s) |
 | **RTX 3090 / 4090** (24 GB) | Should fit, with little room to spare (the 5090 peaked at about 22 GB) | ⚪ not tested yet |
 | **12–16 GB cards** | Probably too small with the F32 copies; a lean mode without them is on the roadmap | ⚪ not tested yet |
 | **CPU** (32 GB+ RAM) | Works anywhere, F32; a complex redraw can take a long time | 🟢 runs; the whole pipeline is tested on a small random-weight model in the test suite |
 | **Mac** | CPU only for now (the GPU path is CUDA) | 🟡 CPU build |
 
 Measured on an RTX 5090 (driver 621.24, CUDA 13.4), the model's whole answer, unedited. The first
-runs were slow; a rewritten KV cache and our own CUDA kernels for the decoder's attention and
-mixture-of-experts steps made generation 30 to 40 times faster, with the same SVG, byte for byte:
+runs were slow; a rewritten KV cache and our own CUDA kernels for the decoder's attention,
+mixture-of-experts, normalisation and output steps made generation about 75 times faster, with the
+same SVG, byte for byte:
 
 | Picture | Tokens | First runs | Now | Peak VRAM |
 |---|---|---|---|---|
-| Neon Drive poster, 720 × 900 | 2,055 | 393 s (5.2 tokens/s) | 10–11 s (180–200 tokens/s) | 21.4 GB |
-| Perspective city, 1600 × 1000 | 2,784 | 465 s (6.0 tokens/s) | 19 s (146 tokens/s) | 21.4 GB |
+| Neon Drive poster, 720 × 900 | 2,055 | 393 s (5.2 tokens/s) | 5.2 s (396 tokens/s) | 21.3 GB |
+| Perspective city, 1600 × 1000 | 2,784 | 465 s (6.0 tokens/s) | 6.6 s (421 tokens/s) | 21.3 GB |
 
 Loading takes about 3 seconds once the file is cached. Full notes:
 [`docs/redraw-samples/results.md`](docs/redraw-samples/results.md). On Windows with CUDA 13, build
@@ -356,7 +357,7 @@ The full feature list, file formats and platform notes are in upstream's
 - [x] Cancel that stops the model between tokens
 - [x] The whole pipeline tested on a small random-weight model, in F32 and BF16
 - [x] First full-weights run on an RTX 5090, with measured speed and memory
-- [x] **Faster generation on detailed pictures**: 150–200 tokens/s on an RTX 5090, from 5–8 (KV cache rewrite and our own CUDA kernels)
+- [x] **Faster generation on detailed pictures**: about 400 tokens/s on an RTX 5090, from 5–8 (KV cache rewrite and our own CUDA kernels)
 - [ ] A lean memory mode without the F32 copies, for 12–16 GB cards
 - [ ] Live preview: draw the SVG on the canvas as the model writes it
 - [ ] Packaged releases for Windows and Linux, under SickustrationEX's own name

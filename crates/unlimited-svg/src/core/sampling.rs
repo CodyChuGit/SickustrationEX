@@ -33,6 +33,15 @@ pub fn init_rng(seed: Option<u64>) -> StdRng {
 
 /// Select the next token id using the configured sampling strategy.
 pub fn select_token_id<P: TokenSelectionParams>(logits: &Tensor, params: &P, context: &[i64], rng: &mut StdRng) -> Result<i64> {
+    // A plain greedy pick runs on the GPU when it can, instead of copying every logit here.
+    let plain = (params.repetition_penalty() - 1.0).abs() <= f32::EPSILON && params.no_repeat_ngram_size().is_none_or(|ngram| ngram <= 1);
+    let greedy = !(params.do_sample() && params.temperature() > 0.0);
+    if plain
+        && greedy
+        && let Some(Some(best)) = crate::fused_ops::greedy(logits)?
+    {
+        return Ok(best as i64);
+    }
     let logits = logits.to_dtype(DType::F32)?.to_vec1::<f32>().context("failed to extract logits for token selection")?;
     ensure!(!logits.is_empty(), "logits tensor is empty");
 

@@ -13,6 +13,7 @@ pub mod core;
 mod engine;
 mod fused_attention;
 mod fused_moe;
+mod fused_ops;
 pub mod model;
 pub mod transformer;
 pub mod vision;
