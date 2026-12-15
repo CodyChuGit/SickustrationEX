@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7ece2"/>
+      <stop offset="1" stop-color="#f2d9c7"/>
+    </linearGradient>
+    <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d6a486"/>
+      <stop offset="1" stop-color="#c58e70"/>
+    </linearGradient>
+    <linearGradient id="greenBody" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#2b8b83"/>
+      <stop offset="0.28" stop-color="#247b74"/>
+      <stop offset="0.62" stop-color="#1b5b55"/>
+      <stop offset="0.86" stop-color="#0b302c"/>
+      <stop offset="1" stop-color="#092b27"/>
+    </linearGradient>
+    <linearGradient id="greenNeck" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#062b27"/>
+      <stop offset="0.55" stop-color="#0b302c"/>
+      <stop offset="1" stop-color="#1b5e56" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="greenTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b8b83"/>
+      <stop offset="1" stop-color="#217770"/>
+    </linearGradient>
+    <linearGradient id="goldBody" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b88a2c"/>
+      <stop offset="0.18" stop-color="#c18d2b"/>
+      <stop offset="0.4" stop-color="#a77a24"/>
+      <stop offset="0.65" stop-color="#6c501b"/>
+      <stop offset="0.83" stop-color="#3c2e10"/>
+      <stop offset="1" stop-color="#30270f"/>
+    </linearGradient>
+    <radialGradient id="goldLight" cx="0.28" cy="0.25" r="0.7">
+      <stop offset="0" stop-color="#e5a52c" stop-opacity=".8"/>
+      <stop offset=".55" stop-color="#d99b27" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#d99b27" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldNeck" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b17e20"/>
+      <stop offset=".35" stop-color="#a77a23"/>
+      <stop offset=".7" stop-color="#6c4e16"/>
+      <stop offset="1" stop-color="#3d2d0d"/>
+    </linearGradient>
+    <linearGradient id="goldTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d99b2b"/>
+      <stop offset="1" stop-color="#c58b20"/>
+    </linearGradient>
+    <linearGradient id="bowlBody" x1="0" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#a13e2b"/>
+      <stop offset=".3" stop-color="#7b2d20"/>
+      <stop offset=".65" stop-color="#4b1c14"/>
+      <stop offset="1" stop-color="#3b170f"/>
+    </linearGradient>
+    <radialGradient id="bowlLight" cx="0.2" cy="0" r="1">
+      <stop offset="0" stop-color="#b34b35" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#b34b35" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bowlInside" x1="0" y1="0" x2="1" y2="0.2">
+      <stop offset="0" stop-color="#3b170f"/>
+      <stop offset=".25" stop-color="#6c291e"/>
+      <stop offset=".65" stop-color="#b94330"/>
+      <stop offset="1" stop-color="#d34b36"/>
+    </linearGradient>
+    <radialGradient id="bowlInsideShade" cx="0" cy="1" r="1">
+      <stop offset="0" stop-color="#2b120d" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#2b120d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="silverBody" x1="0" y1="0" x2="1" y2=".65">
+      <stop offset="0" stop-color="#e9e9df"/>
+      <stop offset=".25" stop-color="#d9d9d0"/>
+      <stop offset=".5" stop-color="#a4a49c"/>
+      <stop offset=".72" stop-color="#6b6c66"/>
+      <stop offset="1" stop-color="#41423e"/>
+    </linearGradient>
+    <radialGradient id="silverLight" cx=".3" cy=".2" r=".7">
+      <stop offset="0" stop-color="#fffef4" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#fffef4" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softShadow" x="-40%" y="-100%" width="180%" height="300%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="contactShadow" x="-30%" y="-100%" width="160%" height="300%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <clipPath id="bowlClip">
+      <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607 733 650 706 716 674 749 660 764 645 775 632 780 631 794 611 802 585 802 559 802 540 794 538 781 485 761 440 684 435 607Z"/>
+    </clipPath>
+  </defs>
+  <g id="background">
+    <path fill="url(#wall)" d="M0 0H1024V782H0Z"/>
+  </g>
+  <g id="ground">
+    <path fill="url(#floor)" d="M0 781H1024V1024H0Z"/>
+  </g>
+  <g id="cast-shadows">
+    <ellipse cx="345" cy="790" rx="119" ry="15" fill="#6b4935" opacity=".3" filter="url(#softShadow)"/>
+    <ellipse cx="585" cy="790" rx="151" ry="15" fill="#6b4935" opacity=".3" filter="url(#softShadow)"/>
+    <ellipse cx="826" cy="792" rx="66" ry="12" fill="#6b4935" opacity=".3" filter="url(#softShadow)"/>
+    <ellipse cx="585" cy="798" rx="43" ry="6" fill="#4b2b1c" opacity=".35" filter="url(#contactShadow)"/>
+  </g>
+  <g id="green-vase">
+    <path d="M287 319C298 332 304 343 300 361 297 380 283 400 272 423 246 477 233 535 233 596 231 660 244 722 273 764 289 787 307 799 344 799 380 800 399 787 416 763 444 723 456 660 454 596 453 535 440 477 414 423 403 400 389 380 387 361 385 343 391 332 402 319Z" fill="url(#greenBody)"/>
+    <path d="M287 319C298 332 304 343 300 361 297 380 283 400 272 423 246 477 233 535 233 596 231 660 244 722 273 764 289 787 307 799 344 799 380 800 399 787 416 763 444 723 456 660 454 596 453 535 440 477 414 423 403 400 389 380 387 361 385 343 391 332 402 319Z" fill="url(#greenNeck)"/>
+    <path d="M282 313C282 298 310 286 344 286 378 286 405 298 405 313 405 328 378 339 344 339 310 339 282 328 282 313Z" fill="url(#greenTop)"/>
+    <path d="M287 319C298 332 304 343 300 361" fill="none" stroke="#4b9b8e" stroke-opacity=".2" stroke-width="1"/>
+  </g>
+  <g id="gold-vase">
+    <path d="M806 353 847 353V402C847 422 853 434 863 451 876 474 882 497 882 525L878 778C878 791 854 799 827 799 799 799 774 791 773 778L771 525C770 497 776 474 789 451 799 434 806 422 806 402Z" fill="url(#goldBody)"/>
+    <path d="M806 353H847V402C847 422 853 434 863 451 876 474 882 497 882 525L878 778C878 791 854 799 827 799 799 799 774 791 773 778L771 525C770 497 776 474 789 451 799 434 806 422 806 402Z" fill="url(#goldLight)"/>
+    <path d="M801 350C801 344 812 339 827 339 841 339 852 344 852 350 852 357 841 362 827 362 812 362 801 357 801 350Z" fill="url(#goldTop)"/>
+    <path d="M806 357C816 365 837 365 847 357" fill="none" stroke="#4b3510" opacity=".65" stroke-width="2"/>
+  </g>
+  <g id="bowl">
+    <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607 733 650 706 716 674 749 660 764 645 775 632 780 631 794 611 802 585 802 559 802 540 794 538 781 485 761 440 684 435 607Z" fill="url(#bowlBody)"/>
+    <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607 733 650 706 716 674 749 660 764 645 775 632 780 631 794 611 802 585 802 559 802 540 794 538 781 485 761 440 684 435 607Z" fill="url(#bowlLight)"/>
+    <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607 733 650 706 716 674 749 660 764 645 775 632 780 631 794 611 802 585 802 559 802 540 794 538 781 485 761 440 684 435 607Z" fill="url(#bowlInside)"/>
+    <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607 733 650 706 716 674 749 660 764 645 775 632 780 631 794 611 802 585 802 559 802 540 794 538 781 485 761 440 684 435 607Z" fill="url(#bowlInsideShade)"/>
+    <path d="M435 607C435 568 502 543 584 543 666 543 733 568 733 607" fill="none" stroke="#b65b43" stroke-opacity=".35" stroke-width="1"/>
+  </g>
+  <g id="silver-vase">
+    <path d="M757 555C778 548 800 564 814 591 826 615 832 644 832 670 832 706 821 741 803 764 790 780 774 787 757 786 739 785 723 774 710 755 692 729 682 699 682 670 682 644 688 615 700 591 714 564 736 548 757 555Z" fill="url(#silverBody)"/>
+    <path d="M757 555C778 548 800 564 814 591 826 615 832 644 832 670 832 706 821 741 803 764 790 780 774 787 757 786 739 785 723 774 710 755 692 729 682 699 682 670 682 644 688 615 700 591 714 564 736 548 757 555Z" fill="url(#silverLight)"/>
+  </g>
+</svg>

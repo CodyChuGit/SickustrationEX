@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky-gradient" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#21113f"/>
+      <stop offset="0.2" stop-color="#5c247b"/>
+      <stop offset="0.4" stop-color="#a33b83"/>
+      <stop offset="0.6" stop-color="#ff5c65"/>
+      <stop offset="0.8" stop-color="#a33b83"/>
+      <stop offset="1" stop-color="#21113f"/>
+    </linearGradient>
+    <radialGradient id="sun-glow" cx="512" cy="552" r="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffd36b"/>
+      <stop offset="0.48" stop-color="#ffc15f"/>
+      <stop offset="0.7" stop-color="#ffa34f" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#ffa34f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="distant-ridge-gradient" x1="0" y1="432" x2="0" y2="736" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a04a8b"/>
+      <stop offset="0.55" stop-color="#a14b8d"/>
+      <stop offset="1" stop-color="#713180"/>
+    </linearGradient>
+    <linearGradient id="middle-ridge-gradient" x1="0" y1="614" x2="0" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6c2b7d"/>
+      <stop offset="1" stop-color="#4b1e65"/>
+    </linearGradient>
+    <linearGradient id="near-ridge-gradient" x1="0" y1="736" x2="0" y2="884" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2b164f"/>
+      <stop offset="1" stop-color="#21123f"/>
+    </linearGradient>
+    <linearGradient id="foreground-gradient" x1="0" y1="884" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3d1c5b"/>
+      <stop offset="0.55" stop-color="#21123f"/>
+      <stop offset="1" stop-color="#1b0d32"/>
+    </linearGradient>
+    <path id="sparkle" d="M0-8 2-2 8 0 2 2 0 8-2 2-8 0-2-2Z"/>
+  </defs>
+
+  <g id="background">
+    <path fill="url(#sky-gradient)" d="M0 0H1024V1024H0Z"/>
+  </g>
+
+  <g id="sun-glow">
+    <path fill="url(#sun-glow)" d="M700 552A188 188 0 1 1 324 552 188 188 0 1 1 700 552Z"/>
+  </g>
+
+  <g id="stars" fill="#fff9d9" font-size="21">
+    <use href="#sparkle" transform="translate(95 47) scale(.65)"/>
+    <use href="#sparkle" transform="translate(146 47) scale(1.15)"/>
+    <use href="#sparkle" transform="translate(286 27) scale(.8)"/>
+    <use href="#sparkle" transform="translate(448 51) scale(.6)"/>
+    <use href="#sparkle" transform="translate(669 47) scale(1.2)"/>
+    <use href="#sparkle" transform="translate(681 44) scale(1.2)"/>
+    <use href="#sparkle" transform="translate(867 56) scale(.8)"/>
+    <use href="#sparkle" transform="translate(814 90) scale(.9)"/>
+    <use href="#sparkle" transform="translate(859 124) scale(.8)"/>
+    <use href="#sparkle" transform="translate(871 138) scale(1.1)"/>
+    <use href="#sparkle" transform="translate(248 251) scale(1.3)"/>
+    <use href="#sparkle" transform="translate(78 334) scale(.7)"/>
+    <use href="#sparkle" transform="translate(377 343) scale(1.2)"/>
+    <use href="#sparkle" transform="translate(440 322) scale(.65)"/>
+    <use href="#sparkle" transform="translate(560 343) scale(1.1)"/>
+    <use href="#sparkle" transform="translate(673 300) scale(1.05)"/>
+    <use href="#sparkle" transform="translate(652 382) scale(1.1)"/>
+    <use href="#sparkle" transform="translate(780 339) scale(1.1)"/>
+    <use href="#sparkle" transform="translate(793 277) scale(.65)"/>
+    <use href="#sparkle" transform="translate(837 364) scale(.85)"/>
+  </g>
+
+  <g id="distant-birds" fill="none" stroke="#21123f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M589 319Q612 302 632 320 655 302 675 319"/>
+    <path d="M687 292Q703 280 717 292 733 280 748 292"/>
+  </g>
+
+  <g id="distant-mountains">
+    <path fill="url(#distant-ridge-gradient)" d="M0 667C76 608 154 552 236 551 276 548 310 560 341 575 404 525 463 492 522 492 570 491 612 513 648 537 691 517 730 510 769 512 859 513 945 552 1024 601V1024H0Z"/>
+  </g>
+
+  <g id="middle-mountains">
+    <path fill="url(#middle-ridge-gradient)" d="M0 743C76 694 138 664 200 665 246 663 285 675 325 691 385 643 449 614 518 614 584 613 644 637 700 666 747 649 789 642 833 643 902 642 965 663 1024 691V1024H0Z"/>
+  </g>
+
+  <g id="foreground-mountains">
+    <path fill="url(#near-ridge-gradient)" d="M0 820C72 786 142 765 210 764 291 760 365 774 444 794 534 764 612 748 691 748 778 747 851 757 922 772 961 780 994 788 1024 796V1024H0Z"/>
+  </g>
+
+  <g id="mountain-silhouettes" fill="#1b0e32">
+    <path d="M30 807 68 716 91 772 128 684 168 776 188 729 220 806Z"/>
+    <path d="M758 796 802 694 823 744 862 655 906 759 930 700 951 750 981 681 1024 783V796Z"/>
+  </g>
+
+  <g id="text" fill="#fff9d9" font-size="21">
+    <text x="115" y="166" font-family="Arial, Helvetica, sans-serif" font-size="134" font-weight="700" letter-spacing="16" data-ocr="DUSK">DUSK</text>
+    <text x="120" y="218" font-family="Arial, Helvetica, sans-serif" font-size="23" font-weight="400" letter-spacing="1" data-ocr="Made in VectorCraft — vectors, pure Rust">Made in VectorCraft — vectors, pure Rust</text>
+  </g>
+
+  <g id="foreground">
+    <path fill="url(#foreground-gradient)" d="M0 883H1024V1024H0Z"/>
+  </g>
+
+  <g id="reflected-light" fill="none" stroke-linecap="round">
+    <path stroke="#ffc16b" stroke-width="3" d="M411 905H613"/>
+    <path stroke="#b77b5b" stroke-width="3" d="M437 927H587"/>
+    <path stroke="#a16b5b" stroke-width="3" d="M463 947H561"/>
+    <path stroke="#8b5b5b" stroke-width="3" d="M485 965H539"/>
+  </g>
+</svg>
