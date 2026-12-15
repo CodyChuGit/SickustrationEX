@@ -96,13 +96,16 @@ impl<'a> TransformerBlock<'a> {
         let residual = hidden_states;
         let normed = rms_norm_stable(residual, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)?;
 
-        let (attn_out, present_cache) = attention_forward(
-            &normed,
-            &self.weights.attention,
-            self.cfg,
-            AttentionForwardOptions { additive_attn_bias, rope, past_key_value, use_cache },
-        )
-        .context("attention forward failed")?;
+        let device = hidden_states.device();
+        let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
+            attention_forward(
+                &normed,
+                &self.weights.attention,
+                self.cfg,
+                AttentionForwardOptions { additive_attn_bias, rope, past_key_value, use_cache },
+            )
+            .context("attention forward failed")
+        })?;
         let hidden_states = add_stable(residual, &attn_out).context("residual add (attention)")?;
 
         let residual = &hidden_states;
@@ -115,8 +118,9 @@ impl<'a> TransformerBlock<'a> {
                 MlpWeights::Moe(moe) => (run_moe(layer_idx, &normed.to_dtype(DType::F32)?, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?, None),
             }
         } else {
+            let stage = if matches!(self.weights.mlp, MlpWeights::Moe(_)) { "layer.moe" } else { "layer.dense_mlp" };
             let MlpForwardOutput { hidden_states, aux_loss } =
-                mlp_forward(layer_idx, &normed, &self.weights.mlp, self.cfg).context("mlp forward failed")?;
+                profile::stage(stage, device, || mlp_forward(layer_idx, &normed, &self.weights.mlp, self.cfg).context("mlp forward failed"))?;
             (hidden_states, aux_loss)
         };
 
@@ -134,7 +138,7 @@ impl<'a> TransformerBlock<'a> {
         past_key_value: Option<&KvCacheEntry>,
         use_cache: bool,
     ) -> Result<BlockOutput> {
-        let (residual_f32, normed_f32) = profile::stage("decode.norms", hidden_states.device(), || {
+        let (residual_f32, normed_f32) = profile::stage("layer.norms (first layer)", hidden_states.device(), || {
             let residual_f32 = hidden_states.to_dtype(DType::F32)?;
             let w_in = self.weights.input_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
             let normed_f32 = rms_norm_slow(&residual_f32, &w_in, self.cfg.rms_norm_eps).context("input rms norm failed")?;
@@ -142,7 +146,7 @@ impl<'a> TransformerBlock<'a> {
         })?;
 
         let device = hidden_states.device();
-        let (attn_out, mut present_cache) = profile::stage("decode.attention", device, || {
+        let (attn_out, mut present_cache) = profile::stage("layer.attention", device, || {
             attention_forward_f32_keep(
                 &normed_f32,
                 &self.weights.attention,
@@ -160,7 +164,7 @@ impl<'a> TransformerBlock<'a> {
             chunk.value = chunk.value.contiguous()?;
         }
 
-        let (post_attn, normed2) = profile::stage("decode.norms", device, || {
+        let (post_attn, normed2) = profile::stage("layer.norms (first layer)", device, || {
             let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
             let w_post = self.weights.post_attention_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
             let normed2 = rms_norm_slow(&post_attn, &w_post, self.cfg.rms_norm_eps).context("post-attention rms norm failed")?;
@@ -168,10 +172,10 @@ impl<'a> TransformerBlock<'a> {
         })?;
 
         let (mlp_out_f32, aux_loss) = match &self.weights.mlp {
-            MlpWeights::Dense(dense) => (profile::stage("decode.dense_mlp", device, || run_dense_mlp_f32_keep(&normed2, dense, self.cfg))?, None),
+            MlpWeights::Dense(dense) => (profile::stage("layer.dense_mlp", device, || run_dense_mlp_f32_keep(&normed2, dense, self.cfg))?, None),
             MlpWeights::Moe(moe) => {
                 let out =
-                    profile::stage("decode.moe", device, || Ok(run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?))?;
+                    profile::stage("layer.moe", device, || Ok(run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?))?;
                 (out, None)
             }
         };
@@ -577,7 +581,13 @@ fn apply_linear(input: &Tensor, weights: &LinearWeights) -> Result<Tensor> {
     let input2d = input.reshape((leading, in_dim))?.contiguous()?;
     let proj = {
         let weight = weights.weight.as_ref().context("float linear weight missing")?;
-        let weight = if weight.dtype() != input2d.dtype() { weight.to_dtype(input2d.dtype())? } else { weight.clone() };
+        // Decode carries F32 activations: use the F32 copy made at load instead of casting
+        // the whole matrix again on every token.
+        let weight = match &weights.weight_f32 {
+            Some(w_f32) if input2d.dtype() == DType::F32 => w_f32.clone(),
+            _ if weight.dtype() != input2d.dtype() => weight.to_dtype(input2d.dtype())?,
+            _ => weight.clone(),
+        };
         let weight = weight.contiguous()?;
         input2d.matmul(&transpose(&weight, 0, 1)?)?
     };
