@@ -41,12 +41,15 @@ time from loading to the last token, including the image encoder. Peak VRAM is t
    **Fixed later (branch `claude/decode-speed`):** the KV cache kept one tensor per generated token and joined them
    all on every read, in every layer, so each token cost more than the last. It is now one preallocated buffer per
    layer. Then `UNLIMITED_SVG_PROFILE=1` showed the mixture-of-experts and attention steps as dozens of tiny GPU
-   launches each, which our own kernels in `crates/unlimited-svg/kernels/` now do in three or four. Same machine,
-   same pictures, every SVG byte-identical to the ones here:
+   launches each, which our own kernels in `crates/unlimited-svg/kernels/` now do in three or four. After that the
+   RMSNorms and residual adds were the largest stage, then the shared experts and the vocabulary projection; one
+   kernel now does each norm with its residual add, the shared experts run inside the MoE kernels, the vocabulary
+   projection reads the bf16 weight, and the greedy pick runs on the GPU. Same machine, same pictures, every SVG
+   byte-identical to the ones here:
 
-   | Picture | Tokens | Here | Cache fix | + MoE kernel | + attention kernel |
-   |---|---|---|---|---|---|
-   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s |
-   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s |
+   | Picture | Tokens | Here | Cache fix | + MoE kernel | + attention kernel | + norm, shared expert, head kernels |
+   |---|---|---|---|---|---|---|
+   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s | 5.2 s, 396/s |
+   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s | 6.6 s, 421/s |
 
-   Peak VRAM is unchanged at about 21.4 GB.
+   Peak VRAM is unchanged at about 21.3 GB.
