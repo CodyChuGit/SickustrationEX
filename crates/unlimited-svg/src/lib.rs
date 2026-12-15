@@ -11,6 +11,7 @@
 pub mod config;
 pub mod core;
 mod engine;
+mod fused_attention;
 mod fused_moe;
 pub mod model;
 pub mod transformer;

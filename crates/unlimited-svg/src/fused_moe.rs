@@ -26,7 +26,8 @@ impl std::fmt::Debug for FusedMoe {
     }
 }
 
-fn wanted() -> bool {
+/// Whether our kernels may run: `UNLIMITED_SVG_FUSED=0` turns them all off.
+pub(crate) fn wanted() -> bool {
     static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *WANTED.get_or_init(|| std::env::var_os("UNLIMITED_SVG_FUSED").is_none_or(|value| value != "0"))
 }
@@ -50,12 +51,16 @@ pub fn routed_experts(x: &Tensor, moe: &MoeWeights, cfg: &DeepseekV2Config) -> R
 
 #[cfg(feature = "cuda")]
 #[allow(unsafe_code)]
-mod cuda {
-    use super::*;
+pub(crate) mod cuda {
+    use super::{DeepseekV2Config, MoeWeights, Result, Tensor};
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, DevicePtr, LaunchConfig, PushKernelArg};
     use candle_core::{CudaStorage, DType, Device, Storage, op::BackpropOp};
 
-    include!(concat!(env!("OUT_DIR"), "/ptx.rs"));
+    /// Our kernels, compiled to PTX by `build.rs`.
+    pub(crate) mod ptx {
+        include!(concat!(env!("OUT_DIR"), "/ptx.rs"));
+    }
+    use ptx::MOE_DECODE;
 
     const MODULE: &str = "unlimited_svg_moe_decode";
     const THREADS: u32 = 256;
@@ -73,7 +78,7 @@ mod cuda {
 
     /// Device address of a bf16 weight's first element, if it is a contiguous, 8-byte aligned
     /// CUDA tensor of `rows × cols`.
-    fn address(weight: Option<&Tensor>, rows: usize, cols: usize) -> Result<Option<u64>> {
+    pub(crate) fn address(weight: Option<&Tensor>, rows: usize, cols: usize) -> Result<Option<u64>> {
         let Some(weight) = weight else { return Ok(None) };
         if weight.dtype() != DType::BF16 || weight.dims() != [rows, cols] {
             return Ok(None);
@@ -87,7 +92,7 @@ mod cuda {
         let stream = storage.device.cuda_stream();
         let (base, _sync) = slice.device_ptr(&stream);
         let address = base + (layout.start_offset() * 2) as u64;
-        Ok((address % 8 == 0).then_some(address))
+        Ok(address.is_multiple_of(8).then_some(address))
     }
 
     fn build_table(moe: &MoeWeights, cfg: &DeepseekV2Config, device: &candle_core::CudaDevice) -> Result<Option<Table>> {
@@ -98,8 +103,8 @@ mod cuda {
         let fits = experts > 0
             && experts <= 256
             && (1..=16).contains(&topk)
-            && hidden % 4 == 0
-            && inter % 4 == 0
+            && hidden.is_multiple_of(4)
+            && inter.is_multiple_of(4)
             && (hidden + experts) * 4 <= SHARED_LIMIT
             && topk * inter * 4 <= SHARED_LIMIT
             && moe.aux_bias.is_none()
@@ -156,7 +161,7 @@ mod cuda {
         let stream = device.cuda_stream();
         let (experts_i, hidden_i, inter_i, topk_i) = (experts as i32, hidden as i32, inter as i32, topk as i32);
         let norm_topk = i32::from(cfg.norm_topk_prob);
-        let scale = cfg.routed_scaling_factor as f32;
+        let scale = cfg.routed_scaling_factor;
 
         let route = device.get_or_load_custom_func("moe_route", MODULE, MOE_DECODE)?;
         let mut launch = stream.launch_builder(&route);

@@ -139,6 +139,13 @@ impl KvCacheEntry {
     pub fn seq_len(&self) -> usize {
         self.len
     }
+
+    /// The whole key and value buffers, `[batch, heads, capacity, dim]`; rows past
+    /// [`Self::seq_len`] are unused.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn buffers(&self) -> (&Tensor, &Tensor) {
+        (&self.key, &self.value)
+    }
 }
 
 /// Collection of per-layer KV cache entries.

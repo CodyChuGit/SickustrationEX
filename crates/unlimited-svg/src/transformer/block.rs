@@ -146,7 +146,7 @@ impl<'a> TransformerBlock<'a> {
         })?;
 
         let device = hidden_states.device();
-        let (attn_out, mut present_cache) = profile::stage("layer.attention", device, || {
+        let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
             attention_forward_f32_keep(
                 &normed_f32,
                 &self.weights.attention,
@@ -159,10 +159,6 @@ impl<'a> TransformerBlock<'a> {
             )
             .context("attention forward f32 keep failed")
         })?;
-        if let Some(chunk) = present_cache.as_mut() {
-            chunk.key_t = chunk.key_t.contiguous()?;
-            chunk.value = chunk.value.contiguous()?;
-        }
 
         let (post_attn, normed2) = profile::stage("layer.norms (first layer)", device, || {
             let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
@@ -200,6 +196,10 @@ fn attention_forward_f32_keep(
     use_cache: bool,
     _cache_dtype: DType,
 ) -> Result<(Tensor, Option<KvCacheChunk>)> {
+    let step = crate::fused_attention::Step { rope, past: past_key_value, bias: additive_attn_bias };
+    if let Some((out, chunk)) = crate::fused_attention::attention(hidden_states, weights, cfg, step)? {
+        return Ok((out, use_cache.then_some(chunk)));
+    }
     let device = hidden_states.device();
     let (batch, seq_len, hidden_size) = hidden_states.shape().dims3()?;
     let head_dim = hidden_size / cfg.num_attention_heads;
@@ -363,14 +363,28 @@ fn rope_qk(
     Ok((q, k))
 }
 
-struct AttentionForwardOptions<'a> {
-    additive_attn_bias: Option<&'a Tensor>,
-    rope: Option<(&'a Tensor, &'a Tensor)>,
-    past_key_value: Option<&'a KvCacheEntry>,
-    use_cache: bool,
+pub(crate) struct AttentionForwardOptions<'a> {
+    pub(crate) additive_attn_bias: Option<&'a Tensor>,
+    pub(crate) rope: Option<(&'a Tensor, &'a Tensor)>,
+    pub(crate) past_key_value: Option<&'a KvCacheEntry>,
+    pub(crate) use_cache: bool,
 }
 
 fn attention_forward(
+    hidden_states: &Tensor,
+    weights: &AttentionWeights,
+    cfg: &DeepseekV2Config,
+    options: AttentionForwardOptions<'_>,
+) -> Result<(Tensor, Option<KvCacheChunk>)> {
+    let step = crate::fused_attention::Step { rope: options.rope, past: options.past_key_value, bias: options.additive_attn_bias };
+    if let Some((out, chunk)) = crate::fused_attention::attention(hidden_states, weights, cfg, step)? {
+        return Ok((out, options.use_cache.then_some(chunk)));
+    }
+    attention_forward_tensors(hidden_states, weights, cfg, options)
+}
+
+/// Attention as tensor operations: any batch, any backend.
+pub(crate) fn attention_forward_tensors(
     hidden_states: &Tensor,
     weights: &AttentionWeights,
     cfg: &DeepseekV2Config,
