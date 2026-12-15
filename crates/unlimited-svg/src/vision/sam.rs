@@ -539,20 +539,8 @@ impl SamAttention {
             self.num_heads,
             self.head_dim
         );
-        let mut scores = q.matmul(&k.transpose(2, 3)?.contiguous().context("k^T not contiguous")?)?;
-        scores = scores.affine(1.0 / (self.head_dim as f64).sqrt(), 0.0)?;
-
-        // 相对位置偏置
-        if self.use_rel_pos {
-            let mut attn_bias = compute_relative_bias(&q, spatial, self.rel_pos_h.as_ref(), self.rel_pos_w.as_ref())?;
-            if attn_bias.dtype() != scores.dtype() {
-                attn_bias = attn_bias.to_dtype(scores.dtype())?;
-            }
-            scores = scores.add(&attn_bias)?;
-        }
-
-        let attn = softmax(&scores, D::Minus1)?; // (B, H, S, S)
-        let context = attn.matmul(&v)?; // (B, H, S, Dh)
+        let rel = if self.use_rel_pos { Some((self.rel_pos_h.as_ref(), self.rel_pos_w.as_ref())) } else { None };
+        let context = attend(&q, &k, &v, spatial, rel, ATTENTION_BLOCK_BYTES)?; // (B, H, S, Dh)
 
         // 还原 → 线性映射
         let context = context
@@ -771,6 +759,92 @@ pub fn bicubic_resize_antialiased(input: &Tensor, out_h: usize, out_w: usize) ->
     let out = Tensor::from_vec(out, (1, channels, out_h, out_w), input.device())?;
     if orig_dtype == DType::F16 { out.to_dtype(DType::F16).map_err(Into::into) } else { Ok(out) }
 }
+/// Largest block of attention scores (heads × rows × keys × 4 bytes) one step holds. SAM's global
+/// layers see 128 × 128 = 16 384 tokens on the 2048 px canvas: their whole f32 scores, bias and
+/// softmax would be 12.9 GB each across 12 heads, more than a 32 GB card holds, so the rows are
+/// taken a block at a time. Windowed layers fit in one block and run as one batch.
+const ATTENTION_BLOCK_BYTES: usize = 256 << 20;
+
+/// Softmax attention of `q`, `k`, `v` (B, H, S, Dh; f32) with SAM's decomposed relative-position
+/// bias when `rel` is given, never holding more than `block_bytes` of scores at once.
+fn attend(
+    q: &Tensor,
+    k: &Tensor,
+    v: &Tensor,
+    spatial: (usize, usize),
+    rel: Option<(Option<&Tensor>, Option<&Tensor>)>,
+    block_bytes: usize,
+) -> Result<Tensor> {
+    let (batch, heads, seq, head_dim) = q.shape().dims4()?;
+    ensure!(spatial.0.checked_mul(spatial.1) == Some(seq), "attention grid {spatial:?} does not hold {seq} tokens");
+    let bh = batch * heads;
+    let scale = 1.0 / (head_dim.max(1) as f64).sqrt();
+    let q = q.reshape((bh, seq, head_dim))?;
+    let k_t = k.reshape((bh, seq, head_dim))?.transpose(1, 2)?.contiguous()?; // (BH, Dh, S)
+    let v = v.reshape((bh, seq, head_dim))?;
+    let bias = match rel {
+        Some((rel_h, rel_w)) => Some(decomposed_rel_bias(&q, spatial, rel_h, rel_w)?),
+        None => None,
+    };
+    let row_bytes = seq.saturating_mul(4).max(1);
+    let head_bytes = row_bytes.saturating_mul(seq);
+    let heads_per_step = (block_bytes / head_bytes.max(1)).clamp(1, bh.max(1));
+    let rows_per_step = if heads_per_step > 1 { seq } else { (block_bytes / row_bytes).clamp(1, seq.max(1)) };
+    let mut groups = Vec::new();
+    let mut h0 = 0;
+    while h0 < bh {
+        let hn = heads_per_step.min(bh - h0);
+        let kt = k_t.narrow(0, h0, hn)?;
+        let vs = v.narrow(0, h0, hn)?.contiguous()?;
+        let mut rows = Vec::new();
+        let mut r0 = 0;
+        while r0 < seq {
+            let rn = rows_per_step.min(seq - r0);
+            let qs = q.narrow(0, h0, hn)?.narrow(1, r0, rn)?.contiguous()?;
+            let mut scores = qs.matmul(&kt)?.affine(scale, 0.0)?; // (hn, rn, S)
+            if let Some((rel_h, rel_w)) = &bias {
+                let rh = rel_h.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(3)?; // (hn, rn, k_h, 1)
+                let rw = rel_w.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(2)?; // (hn, rn, 1, k_w)
+                scores = scores.add(&rh.broadcast_add(&rw)?.reshape((hn, rn, seq))?)?;
+            }
+            rows.push(softmax(&scores, D::Minus1)?.matmul(&vs)?);
+            r0 += rn;
+        }
+        groups.push(Tensor::cat(&rows, 1)?);
+        h0 += hn;
+    }
+    Ok(Tensor::cat(&groups, 0)?.reshape((batch, heads, seq, head_dim))?)
+}
+
+/// SAM's decomposed relative-position terms for `q` (BH, S, Dh) on a `spatial` grid, on q's device:
+/// the bias of query i to key (kh, kw) is `rel_h[i, kh] + rel_w[i, kw]`. Returns (BH, S, k_h) and
+/// (BH, S, k_w).
+fn decomposed_rel_bias(q: &Tensor, spatial: (usize, usize), rel_pos_h: Option<&Tensor>, rel_pos_w: Option<&Tensor>) -> Result<(Tensor, Tensor)> {
+    let (bh, seq, head_dim) = q.shape().dims3()?;
+    let (q_h, q_w) = spatial;
+    let dev = q.device();
+    let q4 = q.reshape((bh, q_h, q_w, head_dim))?;
+    let rel_h = match rel_pos_h {
+        Some(t) => {
+            let r = Tensor::from_vec(get_rel_pos_vec(q_h, q_h, t)?, (q_h, q_h, head_dim), dev)?.transpose(1, 2)?.contiguous()?; // (q_h, Dh, k_h)
+            let qa = q4.permute((1, 0, 2, 3))?.contiguous()?.reshape((q_h, bh * q_w, head_dim))?;
+            qa.matmul(&r)?.reshape((q_h, bh, q_w, q_h))?.permute((1, 0, 2, 3))?.contiguous()?.reshape((bh, seq, q_h))?
+        }
+        None => Tensor::zeros((bh, seq, q_h), DType::F32, dev)?,
+    };
+    let rel_w = match rel_pos_w {
+        Some(t) => {
+            let r = Tensor::from_vec(get_rel_pos_vec(q_w, q_w, t)?, (q_w, q_w, head_dim), dev)?.transpose(1, 2)?.contiguous()?; // (q_w, Dh, k_w)
+            let qa = q4.permute((2, 0, 1, 3))?.contiguous()?.reshape((q_w, bh * q_h, head_dim))?;
+            qa.matmul(&r)?.reshape((q_w, bh, q_h, q_w))?.permute((1, 2, 0, 3))?.contiguous()?.reshape((bh, seq, q_w))?
+        }
+        None => Tensor::zeros((bh, seq, q_w), DType::F32, dev)?,
+    };
+    Ok((rel_h, rel_w))
+}
+
+/// The direct, element-by-element bias the blocked [`attend`] must match.
+#[cfg(test)]
 fn compute_relative_bias(q: &Tensor, spatial: (usize, usize), rel_pos_h: Option<&Tensor>, rel_pos_w: Option<&Tensor>) -> Result<Tensor> {
     let (batch, heads, _seq, head_dim) = q.shape().dims4()?;
     let (q_h, q_w) = spatial;
@@ -878,4 +952,35 @@ pub fn window_unpartition_shape(partition: WindowPartitionShape, window: usize) 
     let height = partition.padded_height.min(partition.tiles_h * window);
     let width = partition.padded_width.min(partition.tiles_w * window);
     (height, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::Device;
+
+    /// Blocked attention gives what the whole-matrix sum with the direct bias gives, however the
+    /// rows and heads are split; the split is what lets the 2048 px global view fit on a GPU.
+    #[test]
+    fn blocked_attention_matches_the_whole_matrix() {
+        let dev = Device::Cpu;
+        let (batch, heads, (h, w), dh) = (2, 3, (6, 5), 8);
+        let seq = h * w;
+        let rand = |shape: (usize, usize, usize, usize)| Tensor::randn(0f32, 1.0, shape, &dev).unwrap();
+        let (q, k, v) = (rand((batch, heads, seq, dh)), rand((batch, heads, seq, dh)), rand((batch, heads, seq, dh)));
+        // 7 rows, not 2·6−1 = 11 or 2·5−1 = 9, so both terms go through the resize too.
+        let rel_h = Tensor::randn(0f32, 1.0, (7, dh), &dev).unwrap();
+        let rel_w = Tensor::randn(0f32, 1.0, (7, dh), &dev).unwrap();
+
+        let bias = compute_relative_bias(&q, (h, w), Some(&rel_h), Some(&rel_w)).unwrap();
+        let scores = q.matmul(&k.transpose(2, 3).unwrap().contiguous().unwrap()).unwrap().affine(1.0 / (dh as f64).sqrt(), 0.0).unwrap();
+        let whole = softmax(&scores.add(&bias).unwrap(), D::Minus1).unwrap().matmul(&v).unwrap();
+
+        // One row a step, a few rows, one head at a time, and everything in one batch.
+        for block in [seq * 4, 7 * seq * 4, seq * seq * 4, usize::MAX] {
+            let blocked = attend(&q, &k, &v, (h, w), Some((Some(&rel_h), Some(&rel_w))), block).unwrap();
+            let diff = (&blocked - &whole).unwrap().abs().unwrap().flatten_all().unwrap().max(0).unwrap().to_scalar::<f32>().unwrap();
+            assert!(diff < 1e-4, "block {block}: off by {diff}");
+        }
+    }
 }
