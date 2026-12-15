@@ -100,6 +100,15 @@ impl RopeCache {
         }
     }
 
+    /// The tables for positions `start..start + seq_len`: a view, with no copy and no wait for
+    /// the GPU, for the usual case of consecutive positions.
+    pub fn select_range(&self, batch: usize, start: usize, seq_len: usize) -> Result<(Tensor, Tensor)> {
+        ensure!(self.len >= start + seq_len, "rope cache length {} insufficient for positions {}..{}", self.len, start, start + seq_len);
+        let cos = self.cos.narrow(2, start, seq_len)?.expand((batch, 1, seq_len, self.rope_dim))?;
+        let sin = self.sin.narrow(2, start, seq_len)?.expand((batch, 1, seq_len, self.rope_dim))?;
+        Ok((cos, sin))
+    }
+
     pub fn rope_dim(&self) -> usize {
         self.rope_dim
     }

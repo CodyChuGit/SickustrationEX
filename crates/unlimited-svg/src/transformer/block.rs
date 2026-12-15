@@ -1,6 +1,7 @@
 // Adapted from deepseek-ocr.rs (Apache-2.0); changed for SickustrationEX, see NOTICE.md.
 use crate::{
     config::DeepseekV2Config,
+    core::profile,
     transformer::{
         cache::{KvCacheChunk, KvCacheEntry},
         weights::{AttentionWeights, DenseMlpWeights, LinearWeights, MlpWeights, MoeWeights, TransformerBlockWeights},
@@ -95,13 +96,16 @@ impl<'a> TransformerBlock<'a> {
         let residual = hidden_states;
         let normed = rms_norm_stable(residual, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)?;
 
-        let (attn_out, present_cache) = attention_forward(
-            &normed,
-            &self.weights.attention,
-            self.cfg,
-            AttentionForwardOptions { additive_attn_bias, rope, past_key_value, use_cache },
-        )
-        .context("attention forward failed")?;
+        let device = hidden_states.device();
+        let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
+            attention_forward(
+                &normed,
+                &self.weights.attention,
+                self.cfg,
+                AttentionForwardOptions { additive_attn_bias, rope, past_key_value, use_cache },
+            )
+            .context("attention forward failed")
+        })?;
         let hidden_states = add_stable(residual, &attn_out).context("residual add (attention)")?;
 
         let residual = &hidden_states;
@@ -114,8 +118,9 @@ impl<'a> TransformerBlock<'a> {
                 MlpWeights::Moe(moe) => (run_moe(layer_idx, &normed.to_dtype(DType::F32)?, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?, None),
             }
         } else {
+            let stage = if matches!(self.weights.mlp, MlpWeights::Moe(_)) { "layer.moe" } else { "layer.dense_mlp" };
             let MlpForwardOutput { hidden_states, aux_loss } =
-                mlp_forward(layer_idx, &normed, &self.weights.mlp, self.cfg).context("mlp forward failed")?;
+                profile::stage(stage, device, || mlp_forward(layer_idx, &normed, &self.weights.mlp, self.cfg).context("mlp forward failed"))?;
             (hidden_states, aux_loss)
         };
 
@@ -133,35 +138,40 @@ impl<'a> TransformerBlock<'a> {
         past_key_value: Option<&KvCacheEntry>,
         use_cache: bool,
     ) -> Result<BlockOutput> {
-        let residual_f32 = hidden_states.to_dtype(DType::F32)?;
-        let w_in = self.weights.input_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
-        let normed_f32 = rms_norm_slow(&residual_f32, &w_in, self.cfg.rms_norm_eps).context("input rms norm failed")?;
+        let (residual_f32, normed_f32) = profile::stage("layer.norms (first layer)", hidden_states.device(), || {
+            let residual_f32 = hidden_states.to_dtype(DType::F32)?;
+            let w_in = self.weights.input_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
+            let normed_f32 = rms_norm_slow(&residual_f32, &w_in, self.cfg.rms_norm_eps).context("input rms norm failed")?;
+            Ok((residual_f32, normed_f32))
+        })?;
 
-        let (attn_out, mut present_cache) = attention_forward_f32_keep(
-            &normed_f32,
-            &self.weights.attention,
-            self.cfg,
-            additive_attn_bias,
-            rope,
-            past_key_value,
-            use_cache,
-            hidden_states.dtype(),
-        )
-        .context("attention forward f32 keep failed")?;
-        if let Some(chunk) = present_cache.as_mut() {
-            chunk.key_t = chunk.key_t.contiguous()?;
-            chunk.value = chunk.value.contiguous()?;
-        }
+        let device = hidden_states.device();
+        let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
+            attention_forward_f32_keep(
+                &normed_f32,
+                &self.weights.attention,
+                self.cfg,
+                additive_attn_bias,
+                rope,
+                past_key_value,
+                use_cache,
+                hidden_states.dtype(),
+            )
+            .context("attention forward f32 keep failed")
+        })?;
 
-        let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
-
-        let w_post = self.weights.post_attention_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
-        let normed2 = rms_norm_slow(&post_attn, &w_post, self.cfg.rms_norm_eps).context("post-attention rms norm failed")?;
+        let (post_attn, normed2) = profile::stage("layer.norms (first layer)", device, || {
+            let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
+            let w_post = self.weights.post_attention_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
+            let normed2 = rms_norm_slow(&post_attn, &w_post, self.cfg.rms_norm_eps).context("post-attention rms norm failed")?;
+            Ok((post_attn, normed2))
+        })?;
 
         let (mlp_out_f32, aux_loss) = match &self.weights.mlp {
-            MlpWeights::Dense(dense) => (run_dense_mlp_f32_keep(&normed2, dense, self.cfg)?, None),
+            MlpWeights::Dense(dense) => (profile::stage("layer.dense_mlp", device, || run_dense_mlp_f32_keep(&normed2, dense, self.cfg))?, None),
             MlpWeights::Moe(moe) => {
-                let out = run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?;
+                let out =
+                    profile::stage("layer.moe", device, || Ok(run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?))?;
                 (out, None)
             }
         };
@@ -186,6 +196,10 @@ fn attention_forward_f32_keep(
     use_cache: bool,
     _cache_dtype: DType,
 ) -> Result<(Tensor, Option<KvCacheChunk>)> {
+    let step = crate::fused_attention::Step { rope, past: past_key_value, bias: additive_attn_bias };
+    if let Some((out, chunk)) = crate::fused_attention::attention(hidden_states, weights, cfg, step)? {
+        return Ok((out, use_cache.then_some(chunk)));
+    }
     let device = hidden_states.device();
     let (batch, seq_len, hidden_size) = hidden_states.shape().dims3()?;
     let head_dim = hidden_size / cfg.num_attention_heads;
@@ -233,8 +247,8 @@ fn attention_forward_f32_keep(
     let past_len = if let Some(cache) = past_key_value {
         let past_len = cache.seq_len();
         if past_len > 0 {
-            let key_view = cache.key_view()?.contiguous()?;
-            let value_view = cache.value_view()?.contiguous()?;
+            let key_view = cache.key_view()?;
+            let value_view = cache.value_view()?;
             cache_key_t_view = Some(key_view.to_dtype(DType::F32)?);
             cache_value_view = Some(value_view.to_dtype(DType::F32)?);
         }
@@ -349,14 +363,28 @@ fn rope_qk(
     Ok((q, k))
 }
 
-struct AttentionForwardOptions<'a> {
-    additive_attn_bias: Option<&'a Tensor>,
-    rope: Option<(&'a Tensor, &'a Tensor)>,
-    past_key_value: Option<&'a KvCacheEntry>,
-    use_cache: bool,
+pub(crate) struct AttentionForwardOptions<'a> {
+    pub(crate) additive_attn_bias: Option<&'a Tensor>,
+    pub(crate) rope: Option<(&'a Tensor, &'a Tensor)>,
+    pub(crate) past_key_value: Option<&'a KvCacheEntry>,
+    pub(crate) use_cache: bool,
 }
 
 fn attention_forward(
+    hidden_states: &Tensor,
+    weights: &AttentionWeights,
+    cfg: &DeepseekV2Config,
+    options: AttentionForwardOptions<'_>,
+) -> Result<(Tensor, Option<KvCacheChunk>)> {
+    let step = crate::fused_attention::Step { rope: options.rope, past: options.past_key_value, bias: options.additive_attn_bias };
+    if let Some((out, chunk)) = crate::fused_attention::attention(hidden_states, weights, cfg, step)? {
+        return Ok((out, options.use_cache.then_some(chunk)));
+    }
+    attention_forward_tensors(hidden_states, weights, cfg, options)
+}
+
+/// Attention as tensor operations: any batch, any backend.
+pub(crate) fn attention_forward_tensors(
     hidden_states: &Tensor,
     weights: &AttentionWeights,
     cfg: &DeepseekV2Config,
@@ -567,7 +595,13 @@ fn apply_linear(input: &Tensor, weights: &LinearWeights) -> Result<Tensor> {
     let input2d = input.reshape((leading, in_dim))?.contiguous()?;
     let proj = {
         let weight = weights.weight.as_ref().context("float linear weight missing")?;
-        let weight = if weight.dtype() != input2d.dtype() { weight.to_dtype(input2d.dtype())? } else { weight.clone() };
+        // Decode carries F32 activations: use the F32 copy made at load instead of casting
+        // the whole matrix again on every token.
+        let weight = match &weights.weight_f32 {
+            Some(w_f32) if input2d.dtype() == DType::F32 => w_f32.clone(),
+            _ if weight.dtype() != input2d.dtype() => weight.to_dtype(input2d.dtype())?,
+            _ => weight.clone(),
+        };
         let weight = weight.contiguous()?;
         input2d.matmul(&transpose(&weight, 0, 1)?)?
     };
@@ -706,97 +740,11 @@ fn run_moe(layer_idx: usize, hidden_states: &Tensor, weights: &MoeWeights, cfg: 
     let (batch, seq_len, hidden) = hidden_states.shape().dims3()?;
     let token_count = batch * seq_len;
     let topk = num_experts_per_tok;
-    let assignment_count = token_count * topk;
 
-    let device = hidden_states.device();
-    let low_precision = matches!(hidden_states.dtype(), DType::F16 | DType::BF16);
-    let tokens = hidden_states.reshape((token_count, hidden))?.contiguous()?;
-
-    let tokens_f32 = tokens.to_dtype(DType::F32)?;
-    let gate_weight = weights.gate_weight.to_dtype(DType::F32)?.contiguous()?;
-    let mut logits = tokens_f32.matmul(&transpose(&gate_weight, 0, 1)?)?;
-    if let Some(bias) = &weights.aux_bias {
-        let bias = bias.to_dtype(DType::F32)?.reshape((1, n_routed))?;
-        logits = logits.broadcast_add(&bias)?;
-    }
-    // Keep gating in f32 for determinism across low-precision backends.
-    let scores = match scoring {
-        "softmax" => softmax(&logits, D::Minus1)?,
-        "sigmoid" => sigmoid(&logits)?,
-        _ => bail!("unsupported MoE scoring method"),
-    };
-    let scores = scores.to_dtype(DType::F32)?;
-    let scores = scores.contiguous()?;
-    let (sorted_scores, sorted_indices) = scores.sort_last_dim(false)?;
-    let sorted_scores = sorted_scores.contiguous()?;
-    let sorted_indices = sorted_indices.contiguous()?;
-    let mut topk_weights = sorted_scores.narrow(D::Minus1, 0, topk)?;
-    let topk_indices = sorted_indices.narrow(D::Minus1, 0, topk)?.to_dtype(DType::I64)?.contiguous()?;
-
-    if topk > 1 && cfg.norm_topk_prob {
-        let denom = topk_weights.sum_keepdim(D::Minus1)?;
-        let eps = Tensor::full(1e-20f32, denom.shape(), denom.device())?;
-        topk_weights = topk_weights.broadcast_div(&denom.add(&eps)?)?;
-    }
-    if cfg.routed_scaling_factor != 1.0 {
-        let scale = Tensor::full(cfg.routed_scaling_factor, topk_weights.shape(), topk_weights.device())?;
-        topk_weights = topk_weights.mul(&scale)?;
-    }
-    let topk_weights = topk_weights.contiguous()?;
-    let topk_indices = topk_indices.contiguous()?;
-
-    let flat_topk_ids = topk_indices.reshape((assignment_count,))?.contiguous()?;
-    let flat_ids = flat_topk_ids.to_vec1::<i64>()?;
-    let mut idxs_vec: Vec<u32> = (0..assignment_count as u32).collect();
-    idxs_vec.sort_by_key(|&pos| flat_ids[pos as usize]);
-
-    let idxs = Tensor::from_vec(idxs_vec.clone(), (assignment_count,), device)?.contiguous()?;
-    let mut token_pos_vec: Vec<u32> = Vec::with_capacity(assignment_count);
-    for &pos in idxs_vec.iter() {
-        token_pos_vec.push((pos as usize / topk) as u32);
-    }
-    let token_pos = Tensor::from_vec(token_pos_vec, (assignment_count,), device)?.contiguous()?;
-    let sorted_tokens = tokens.index_select(&token_pos, 0)?.contiguous()?;
-
-    let mut tokens_per_expert = vec![0usize; n_routed];
-    for &expert_id in flat_ids.iter() {
-        let expert_id = expert_id as usize;
-        ensure!(expert_id < n_routed, "expert id {expert_id} out of range 0..{n_routed}");
-        tokens_per_expert[expert_id] += 1;
-    }
-
-    let mut outputs: Vec<Tensor> = Vec::new();
-    let mut start_idx = 0usize;
-    for (expert_idx, &num_tokens) in tokens_per_expert.iter().enumerate() {
-        let end_idx = start_idx + num_tokens;
-        ensure!(end_idx <= assignment_count, "moe routing slice overflow");
-        if num_tokens != 0 {
-            let tokens_for_expert = sorted_tokens.narrow(0, start_idx, num_tokens)?;
-            let expert_out = if low_precision {
-                run_dense_mlp_f32_keep(&tokens_for_expert.to_dtype(DType::F32)?, &weights.experts[expert_idx], cfg)?
-            } else {
-                run_dense_mlp(layer_idx, &tokens_for_expert, &weights.experts[expert_idx], cfg)?.hidden_states
-            };
-            outputs.push(expert_out.to_dtype(DType::F32)?);
-        }
-        start_idx = end_idx;
-    }
-    ensure!(start_idx == assignment_count, "moe routing consumed {start_idx} assignments but expected {assignment_count}");
-
-    let outs =
-        if outputs.is_empty() { Tensor::zeros((assignment_count, hidden), DType::F32, device)? } else { Tensor::cat(&outputs, 0)? }.contiguous()?;
-
-    let new_x = {
-        let new_x = Tensor::zeros((assignment_count, hidden), DType::F32, device)?;
-        let idx_matrix = idxs.reshape((assignment_count, 1))?.expand((assignment_count, hidden))?.contiguous()?;
-        new_x.scatter_set(&idx_matrix, &outs, 0)?;
-        new_x
-    };
-
-    let combined = {
-        let x = new_x.reshape((token_count, topk, hidden))?;
-        let w = topk_weights.to_dtype(DType::F32)?;
-        x.broadcast_mul(&w.unsqueeze(D::Minus1)?)?.sum(1)?.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?
+    let fused = if token_count == 1 { crate::fused_moe::routed_experts(hidden_states, weights, cfg)? } else { None };
+    let combined = match fused {
+        Some(routed) => routed.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?,
+        None => routed_experts_tensor_path(layer_idx, hidden_states, weights, cfg, (n_routed, topk))?,
     };
 
     let mut combined = combined;
@@ -916,4 +864,110 @@ pub fn build_attention_bias(
     }
 
     Ok(bias)
+}
+
+/// The routed experts as tensor operations: any batch, any backend.
+pub(crate) fn routed_experts_tensor_path(
+    layer_idx: usize,
+    hidden_states: &Tensor,
+    weights: &MoeWeights,
+    cfg: &DeepseekV2Config,
+    (n_routed, topk): (usize, usize),
+) -> Result<Tensor> {
+    let scoring = cfg.scoring_func.as_deref().unwrap_or("softmax");
+    let (batch, seq_len, hidden) = hidden_states.shape().dims3()?;
+    let token_count = batch * seq_len;
+    let assignment_count = token_count * topk;
+    let device = hidden_states.device();
+    let low_precision = matches!(hidden_states.dtype(), DType::F16 | DType::BF16);
+    let tokens = hidden_states.reshape((token_count, hidden))?.contiguous()?;
+
+    let tokens_f32 = tokens.to_dtype(DType::F32)?;
+    let gate_weight = weights.gate_weight.to_dtype(DType::F32)?.contiguous()?;
+    let mut logits = tokens_f32.matmul(&transpose(&gate_weight, 0, 1)?)?;
+    if let Some(bias) = &weights.aux_bias {
+        let bias = bias.to_dtype(DType::F32)?.reshape((1, n_routed))?;
+        logits = logits.broadcast_add(&bias)?;
+    }
+    // Keep gating in f32 for determinism across low-precision backends.
+    let scores = match scoring {
+        "softmax" => softmax(&logits, D::Minus1)?,
+        "sigmoid" => sigmoid(&logits)?,
+        _ => bail!("unsupported MoE scoring method"),
+    };
+    let scores = scores.to_dtype(DType::F32)?;
+    let scores = scores.contiguous()?;
+    let (sorted_scores, sorted_indices) = scores.sort_last_dim(false)?;
+    let sorted_scores = sorted_scores.contiguous()?;
+    let sorted_indices = sorted_indices.contiguous()?;
+    let mut topk_weights = sorted_scores.narrow(D::Minus1, 0, topk)?;
+    let topk_indices = sorted_indices.narrow(D::Minus1, 0, topk)?.to_dtype(DType::I64)?.contiguous()?;
+
+    if topk > 1 && cfg.norm_topk_prob {
+        let denom = topk_weights.sum_keepdim(D::Minus1)?;
+        let eps = Tensor::full(1e-20f32, denom.shape(), denom.device())?;
+        topk_weights = topk_weights.broadcast_div(&denom.add(&eps)?)?;
+    }
+    if cfg.routed_scaling_factor != 1.0 {
+        let scale = Tensor::full(cfg.routed_scaling_factor, topk_weights.shape(), topk_weights.device())?;
+        topk_weights = topk_weights.mul(&scale)?;
+    }
+    let topk_weights = topk_weights.contiguous()?;
+    let topk_indices = topk_indices.contiguous()?;
+
+    let flat_topk_ids = topk_indices.reshape((assignment_count,))?.contiguous()?;
+    let flat_ids = flat_topk_ids.to_vec1::<i64>()?;
+    let mut idxs_vec: Vec<u32> = (0..assignment_count as u32).collect();
+    idxs_vec.sort_by_key(|&pos| flat_ids[pos as usize]);
+
+    let idxs = Tensor::from_vec(idxs_vec.clone(), (assignment_count,), device)?.contiguous()?;
+    let mut token_pos_vec: Vec<u32> = Vec::with_capacity(assignment_count);
+    for &pos in idxs_vec.iter() {
+        token_pos_vec.push((pos as usize / topk) as u32);
+    }
+    let token_pos = Tensor::from_vec(token_pos_vec, (assignment_count,), device)?.contiguous()?;
+    let sorted_tokens = tokens.index_select(&token_pos, 0)?.contiguous()?;
+
+    let mut tokens_per_expert = vec![0usize; n_routed];
+    for &expert_id in flat_ids.iter() {
+        let expert_id = expert_id as usize;
+        ensure!(expert_id < n_routed, "expert id {expert_id} out of range 0..{n_routed}");
+        tokens_per_expert[expert_id] += 1;
+    }
+
+    let mut outputs: Vec<Tensor> = Vec::new();
+    let mut start_idx = 0usize;
+    for (expert_idx, &num_tokens) in tokens_per_expert.iter().enumerate() {
+        let end_idx = start_idx + num_tokens;
+        ensure!(end_idx <= assignment_count, "moe routing slice overflow");
+        if num_tokens != 0 {
+            let tokens_for_expert = sorted_tokens.narrow(0, start_idx, num_tokens)?;
+            let expert_out = if low_precision {
+                run_dense_mlp_f32_keep(&tokens_for_expert.to_dtype(DType::F32)?, &weights.experts[expert_idx], cfg)?
+            } else {
+                run_dense_mlp(layer_idx, &tokens_for_expert, &weights.experts[expert_idx], cfg)?.hidden_states
+            };
+            outputs.push(expert_out.to_dtype(DType::F32)?);
+        }
+        start_idx = end_idx;
+    }
+    ensure!(start_idx == assignment_count, "moe routing consumed {start_idx} assignments but expected {assignment_count}");
+
+    let outs =
+        if outputs.is_empty() { Tensor::zeros((assignment_count, hidden), DType::F32, device)? } else { Tensor::cat(&outputs, 0)? }.contiguous()?;
+
+    let new_x = {
+        let new_x = Tensor::zeros((assignment_count, hidden), DType::F32, device)?;
+        let idx_matrix = idxs.reshape((assignment_count, 1))?.expand((assignment_count, hidden))?.contiguous()?;
+        new_x.scatter_set(&idx_matrix, &outs, 0)?;
+        new_x
+    };
+
+    let combined = {
+        let x = new_x.reshape((token_count, topk, hidden))?;
+        let w = topk_weights.to_dtype(DType::F32)?;
+        x.broadcast_mul(&w.unsqueeze(D::Minus1)?)?.sum(1)?.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?
+    };
+
+    Ok(combined)
 }

@@ -69,12 +69,10 @@ impl TransformerDecoder {
         let head_dim = self.cfg.hidden_size / self.cfg.num_attention_heads;
         let rope_dim_cfg = self.cfg.qk_rope_head_dim.unwrap_or(head_dim);
         let rope_dim = if rope_dim_cfg == 0 { head_dim } else { rope_dim_cfg };
-        let position_ids_local = if let Some(ids) = position_ids {
-            Some(if ids.dtype() == DType::I64 { ids.clone() } else { ids.to_dtype(DType::I64)? })
-        } else {
-            let start = past_len as i64;
-            let end = start + q_len as i64;
-            Some(Tensor::arange(start, end, device)?.reshape((1, q_len))?.expand((batch, q_len))?.contiguous()?.to_dtype(DType::I64)?)
+        // Without explicit ids the positions run on from the cache, which needs no id tensor.
+        let position_ids_local = match position_ids {
+            Some(ids) => Some(if ids.dtype() == DType::I64 { ids.clone() } else { ids.to_dtype(DType::I64)? }),
+            None => None,
         };
         let ids_for_rope = position_ids_local.as_ref();
         let mut rope_tensors: Option<(Tensor, Tensor)> = None;
@@ -89,6 +87,11 @@ impl TransformerDecoder {
                     *rope_entry = Some(RopeCache::new(device, dtype, rope_dim)?);
                 }
                 if let Some(cache) = rope_entry.as_mut()
+                    && ids_for_rope.is_none()
+                {
+                    cache.ensure_len(&self.cfg, past_len + q_len)?;
+                    rope_tensors = Some(cache.select_range(batch, past_len, q_len)?);
+                } else if let Some(cache) = rope_entry.as_mut()
                     && let Some(ids) = ids_for_rope
                 {
                     let want = if q_len == 0 {

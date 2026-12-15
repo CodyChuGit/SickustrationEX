@@ -61,6 +61,8 @@ pub struct AttentionWeights {
     pub k_proj: LinearWeights,
     pub v_proj: LinearWeights,
     pub o_proj: LinearWeights,
+    /// Our CUDA kernels' view of these weights, for one-token decode steps.
+    pub fused: crate::fused_attention::FusedAttention,
 }
 
 impl AttentionWeights {
@@ -81,7 +83,7 @@ impl AttentionWeights {
         let k_proj = LinearWeights::load(&k_vb, num_kv_heads * kv_head_dim, hidden_size, true)?;
         let v_proj = LinearWeights::load(&v_vb, num_kv_heads * v_head_dim, hidden_size, true)?;
         let o_proj = LinearWeights::load(&o_vb, hidden_size, num_heads * v_head_dim, true)?;
-        Ok(Self { q_proj, k_proj, v_proj, o_proj })
+        Ok(Self { q_proj, k_proj, v_proj, o_proj, fused: Default::default() })
     }
 }
 
@@ -110,6 +112,8 @@ pub struct MoeWeights {
     pub experts: Vec<DenseMlpWeights>,
     pub shared_experts: Option<DenseMlpWeights>,
     pub aux_bias: Option<Tensor>,
+    /// Our CUDA kernels' view of these weights, for one-token decode steps.
+    pub fused: crate::fused_moe::FusedMoe,
 }
 
 impl MoeWeights {
@@ -150,7 +154,7 @@ impl MoeWeights {
             None
         };
 
-        Ok(Self { gate_weight, experts, shared_experts, aux_bias })
+        Ok(Self { gate_weight, experts, shared_experts, aux_bias, fused: Default::default() })
     }
 }
 

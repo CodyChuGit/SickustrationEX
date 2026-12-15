@@ -9,8 +9,8 @@ description = "Unlimited-SVG (baidu/Unlimited-SVG, an image-to-SVG model on the 
 workspace = true
 
 [features]
-# NVIDIA GPUs: Candle's CUDA kernels, compiled by the CUDA toolkit at build time.
-cuda = ["candle-core/cuda", "candle-nn/cuda"]
+# NVIDIA GPUs: Candle's CUDA kernels and our own (`kernels/`), compiled by the CUDA toolkit at build time.
+cuda = ["candle-core/cuda", "candle-nn/cuda", "dep:half", "dep:bindgen_cuda"]
 
 [dependencies]
 anyhow = "1"
@@ -23,6 +23,11 @@ serde_json = { workspace = true }
 # pure-Rust fancy-regex backend instead; its getrandom/wasm_js part only acts on wasm32.
 tokenizers = { version = "0.22", default-features = false, features = ["unstable_wasm"] }
 tracing = "0.1"
+# The bf16 type of Candle's CUDA buffers, for our kernels.
+half = { version = "2", optional = true }
 rayon = "1.10"
 rand = { version = "0.8.5", features = ["std"] }
 once_cell = "1.19"
+
+[build-dependencies]
+bindgen_cuda = { version = "0.1.6", optional = true }

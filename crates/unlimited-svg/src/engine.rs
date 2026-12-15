@@ -184,7 +184,8 @@ mod tests {
     /// The whole model on a picture, when `UNLIMITED_SVG_DIR` names a downloaded snapshot
     /// (`hf download baidu/Unlimited-SVG`); without it there is nothing to run and it returns.
     /// `UNLIMITED_SVG_IMAGE` picks the picture (default: a red disc on white, drawn here) and
-    /// `UNLIMITED_SVG_OUT` saves the answer. Run it with `--release`.
+    /// `UNLIMITED_SVG_OUT` saves the answer, and `UNLIMITED_SVG_PROFILE=1` prints where decoding spent
+    /// its time. Run it with `--release`.
     #[test]
     fn the_model_redraws_a_picture_when_it_is_downloaded() {
         let Some(dir) = std::env::var_os("UNLIMITED_SVG_DIR").map(PathBuf::from) else { return };
@@ -217,6 +218,7 @@ mod tests {
         let out = model.redraw(picture, 0.0, &|_| true).unwrap();
         let took = started.elapsed() - loaded;
         eprintln!("loaded in {loaded:?}; {} tokens in {took:?} ({:.1}/s)", out.tokens, out.tokens as f64 / took.as_secs_f64());
+        eprint!("{}", crate::core::profile::take_report());
         if let Some(path) = std::env::var_os("UNLIMITED_SVG_OUT") {
             std::fs::write(path, &out.text).unwrap();
         }

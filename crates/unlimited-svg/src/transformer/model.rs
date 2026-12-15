@@ -127,7 +127,6 @@ impl DeepseekLanguageModel {
         ensure!(input_ids.is_some() ^ inputs_embeds.is_some(), "provide exactly one of input_ids or inputs_embeds");
         ensure!(!use_cache || cache.is_some(), "use_cache=true requires a mutable DynamicCache");
 
-        let past_len = cache.as_ref().and_then(|c| c.seq_len()).unwrap_or(0);
         let embeds = match inputs_embeds {
             Some(t) => t.clone(),
             None => {
@@ -137,22 +136,7 @@ impl DeepseekLanguageModel {
             }
         };
 
-        let (batch, seq_len, _) = embeds.shape().dims3()?;
-
-        let position_buf: Option<Tensor> = if position_ids.is_some() {
-            None
-        } else {
-            let device = embeds.device();
-            let start = past_len as i64;
-            let end = start + seq_len as i64;
-            Some(Tensor::arange(start, end, device)?.reshape((1, seq_len))?.expand((batch, seq_len))?.contiguous()?)
-        };
-        let position_ids_ref: Option<&Tensor> = match position_ids {
-            Some(ids) => Some(ids),
-            None => position_buf.as_ref().map(|t| t as &Tensor),
-        };
-
-        let decoder_out = self.decoder.forward(&embeds, attention_mask, position_ids_ref, cache, use_cache)?;
+        let decoder_out = self.decoder.forward(&embeds, attention_mask, position_ids, cache, use_cache)?;
 
         let hs = &decoder_out.hidden_states;
         let (b, s, h) = hs.shape().dims3()?;
