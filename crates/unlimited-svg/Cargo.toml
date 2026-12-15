@@ -26,3 +26,7 @@ tracing = "0.1"
 rayon = "1.10"
 rand = { version = "0.8.5", features = ["std"] }
 once_cell = "1.19"
+
+# On the web, a sampling seed without a given one comes from the browser's crypto API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
