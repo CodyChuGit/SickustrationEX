@@ -9044,8 +9044,10 @@ name = "unlimited-svg"
 version = "0.25.3"
 dependencies = [
  "anyhow",
+ "bindgen_cuda",
  "candle-core",
  "candle-nn",
+ "half",
  "image",
  "once_cell",
  "rand 0.8.8",
