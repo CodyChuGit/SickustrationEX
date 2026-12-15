@@ -42,9 +42,9 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/sx/hero.gif" alt="A still-life picture is placed in a new document, then Object, Image Trace opens on AI Redraw, the Unlimited-SVG command, and Edit, Preferences shows its AI Redraw page with the model folder and Creativity" width="100%">
+  <img src="docs/images/sx/hero.gif" alt="The same still-life picture twice, side by side. The left copy goes through the classic Image Trace (High Fidelity Photo); the right one through Object, Image Trace, AI Redraw, and Unlimited-SVG's answer lands as editable vector art. In Outline view the trace is hundreds of stacked colour bands, while the redraw is a few clean shapes: a vase, a bowl, a sphere, a bottle, the table and the wall" width="100%">
   <br>
-  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, under <b>Object › Image Trace</b>. Place a picture, pick AI Redraw, and the model's SVG lands as editable shapes. Recorded in the app; a clip of the model's own output comes with the first full-weights run on an RTX 5090.</sub>
+  <sub><b>AI Redraw vs Image Trace</b>: the same picture, twice. Image Trace (left) cuts it into 207 paths and 2,952 anchors of colour bands. Unlimited-SVG (right) redraws it as about 15 shapes with 12 gradients: a vase, a bowl, a sphere, a bottle, the table and the wall, each one you can pick up and edit. The model's answer is real and unedited, from the first full-weights run on an RTX 5090 (1,780 tokens in 220 s). This clip was recorded on a machine without the model, so the app was handed that answer through <code>imageTrace.aiRedraw {svg}</code>, the same command that places what the model writes.</sub>
 </p>
 
 <br>
@@ -64,7 +64,7 @@ SVG lands as ordinary editable objects, lined up with the picture, in one undo s
 | **What it doesn't need** | No cloud, no account, no credits, no Python, no vLLM, no model server |
 | **The model** | [baidu/Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG): 3B mixture of experts, MIT, downloaded once by you (6.7 GB) |
 | **The engine** | Our own Rust port of the model on [Candle](https://github.com/huggingface/candle). Candle's CUDA kernels are the only code that isn't Rust |
-| **Status** | Alpha. No release yet: build from source ([install](#-install)). The first full-weights GPU run is in progress |
+| **Status** | Alpha. No release yet: build from source ([install](#-install)). Tested on an RTX 5090 |
 | **Licence** | MIT or Apache-2.0 (the `unlimited-svg` engine crate is Apache-2.0 only). The model keeps its own licence (MIT) |
 
 - 🎨 **Real vector art, not a trace.** Shapes, strokes, gradients and text the way a person would draw them, ready to edit.
@@ -108,7 +108,7 @@ cargo run --release -p vectorcraft                             # CPU only
 
 On Windows, run the GPU build from an **x64 Native Tools Command Prompt for VS** so that `nvcc`
 finds the C++ compiler. On an RTX 50-series card, `set CUDA_COMPUTE_CAP=120` first if the build
-picks the wrong GPU architecture.
+picks the wrong GPU architecture. With CUDA 13 on Windows, also `set NVCC_PREPEND_FLAGS=-Xcompiler /Zc:preprocessor`, or the CUDA kernels fail to compile.
 
 ### 3. Redraw something
 
@@ -154,14 +154,15 @@ vectorcraft-cli mcp --automation-read-root ~/art --automation-write-root ~/art  
 
 ## ✨ Features
 
-Every clip was recorded in the real app, driven through its control channel. The editor clips play
-back at about real speed. A clip of the model itself redrawing a picture comes with the first
-full-weights run on the RTX 5090; until then this README shows only what has really run.
+Every clip was recorded in the real app, driven through its control channel, and plays back at
+about real speed. The redraws are the model's real, unedited answers from an RTX 5090
+([samples and timings](docs/redraw-samples/results.md)); the model's own wait (minutes for a
+detailed picture) is not in the clips.
 
 ### AI Redraw
 
 <p align="center">
-  <img src="docs/images/sx/ai-redraw.gif" alt="The Si logo is placed as a picture, then Object, Image Trace and AI Redraw are opened in the menu, and Edit, Preferences shows the AI Redraw page with Model Folder and Creativity" width="100%">
+  <img src="docs/images/sx/redraw-vs-trace.gif" alt="The Dusk poster twice, side by side: Image Trace on the left, AI Redraw on the right. In Outline view the trace is stacks of colour bands, while the redraw is the sky, the sun, the hills, the trees and the title as separate shapes" width="100%">
 </p>
 
 **Object › Image Trace › AI Redraw** sends the selected picture through the model and places what
@@ -199,6 +200,10 @@ it draws:
 
 ### Settings
 
+<p align="center">
+  <img src="docs/images/sx/ai-redraw.gif" alt="The Si logo is placed as a picture, then Object, Image Trace and AI Redraw are opened in the menu, and Edit, Preferences shows the AI Redraw page with Model Folder and Creativity" width="100%">
+</p>
+
 **Edit › Preferences › AI Redraw** (also `prefs.set`):
 
 | Setting | Key | What it does | Default |
@@ -224,14 +229,24 @@ memory than the 6.7 GB download.
 
 | Setup | What to expect | Status |
 |---|---|---|
-| **RTX 5090** (32 GB) | The reference card; everything fits | 🟡 first full-weights run in progress |
-| **RTX 3090 / 4090** (24 GB) | Expected to fit; long answers grow the cache | ⚪ not tested yet |
+| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: logo in 14 s, a detailed illustration in 3–4 minutes |
+| **RTX 3090 / 4090** (24 GB) | Should fit, with little room to spare (the 5090 peaked at about 22 GB) | ⚪ not tested yet |
 | **12–16 GB cards** | Probably too small with the F32 copies; a lean mode without them is on the roadmap | ⚪ not tested yet |
 | **CPU** (32 GB+ RAM) | Works anywhere, F32; a complex redraw can take a long time | 🟢 runs; the whole pipeline is tested on a small random-weight model in the test suite |
 | **Mac** | CPU only for now (the GPU path is CUDA) | 🟡 CPU build |
 
-Speed numbers will go here once the 5090 run is in. Until then, run the end-to-end check above to
-see your own tokens per second.
+Measured on an RTX 5090 (driver 621.24, CUDA 13.4), the model's whole answer, unedited:
+
+| Picture | Tokens | Time | Tokens/s | Peak VRAM |
+|---|---|---|---|---|
+| Si logo, 1024 × 1024 | 362 | 13.6 s | 26.7 | 21.5 GB |
+| Still life, 1200 × 771 | 1,780 | 220 s | 8.1 | 21.9 GB |
+| Dusk poster, 600 × 800 | 1,699 | 257 s | 6.6 | 22.1 GB |
+
+Loading takes about 3 seconds once the file is cached. The token rate on detailed pictures is lower
+than it should be, and finding out why is next on the roadmap. Full notes:
+[`docs/redraw-samples/results.md`](docs/redraw-samples/results.md). On Windows with CUDA 13, build
+with `set NVCC_PREPEND_FLAGS=-Xcompiler /Zc:preprocessor`.
 
 ## 🧠 The model
 
@@ -326,7 +341,8 @@ The full feature list, file formats and platform notes are in upstream's
 - [x] No C or C++ in the AI's dependencies; CUDA kernels are the only non-Rust code
 - [x] Cancel that stops the model between tokens
 - [x] The whole pipeline tested on a small random-weight model, in F32 and BF16
-- [ ] **First full-weights run on an RTX 5090**, with measured speed and memory (in progress)
+- [x] First full-weights run on an RTX 5090, with measured speed and memory
+- [ ] **Faster generation on detailed pictures** (6–8 tokens/s today)
 - [ ] A lean memory mode without the F32 copies, for 12–16 GB cards
 - [ ] Live preview: draw the SVG on the canvas as the model writes it
 - [ ] Packaged releases for Windows and Linux, under SickustrationEX's own name
