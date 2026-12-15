@@ -87,6 +87,8 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                 c("Revert", "file.revert"),
                 Sep,
                 c("Place…", "file.place"),
+                // Picks a picture, places it and redraws it with AI in one step.
+                c("AI Redraw a Picture…", crate::ai_redraw_runs::REDRAW_PICTURE),
                 Sep,
                 sub(
                     "Export",
@@ -388,6 +390,9 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                         c("Expand", "livePaint.expand"),
                     ],
                 ),
+                // SickustrationEX's headline feature stands in the Object menu itself, not under
+                // Image Trace: it runs the image-to-SVG model off the UI thread (`ai_redraw_runs`).
+                c("AI Redraw", crate::ai_redraw_runs::COMMAND),
                 sub(
                     "Image Trace",
                     vec![
@@ -396,8 +401,6 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                         // (#543: the "…" form asked for a preset's name in a text box).
                         cp("Make", "imageTrace.make", json!({"preset": "Default"})),
                         cp("Make and Expand", "imageTrace.makeAndExpand", json!({"preset": "Default"})),
-                        // Runs the image-to-SVG model off the UI thread (`ai_redraw_runs`).
-                        c("AI Redraw", crate::ai_redraw_runs::COMMAND),
                         c("Release", "imageTrace.release"),
                         c("Expand", "imageTrace.expand"),
                     ],

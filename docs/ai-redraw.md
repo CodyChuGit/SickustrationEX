@@ -1,6 +1,6 @@
 # AI Redraw
 
-**Object › Image Trace › AI Redraw** redraws a placed image as editable vector art with an
+**AI Redraw** redraws a placed image as editable vector art with an
 image-to-SVG model: [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG) by Baidu's ERNIE
 multimodal team (MIT), a 3B-parameter mixture-of-experts model built on DeepSeek-OCR that reads a
 2048 × 2048 picture and writes the SVG source that draws it, often more than 10,000 tokens of it.
@@ -9,6 +9,17 @@ Image Trace follows the image's colour edges. AI Redraw *redraws* it: shapes, st
 and text the way a designer might have drawn them. Use both: Image Trace is instant, AI Redraw is
 slower and wants an NVIDIA GPU but gives cleaner, more structured art for logos, icons, diagrams,
 charts, UI and illustrations.
+
+## Where to find it
+
+AI Redraw is the app's headline feature, so it is never more than one click away:
+
+- **No document open:** the Home screen's first card, **AI Redraw a Picture…** (also **File › AI Redraw a
+  Picture…**, and the empty canvas's task bar) picks a picture, places it in a new document sized to
+  it and starts the redraw (`ui.aiRedrawPicture`).
+- **A picture or Image Trace object selected:** **AI Redraw** is the first, highlighted button of the
+  Contextual Task Bar, the Control bar and the Properties panel's Quick Actions, and it is in the
+  right-click menu and in **Object › AI Redraw** (Ctrl+Alt+Shift+R; Cmd+Option+Shift+R on a Mac).
 
 ## What it does
 

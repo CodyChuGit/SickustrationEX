@@ -1,4 +1,4 @@
-//! Object › Image Trace › AI Redraw off the UI thread. The model takes from seconds to several
+//! Object › AI Redraw off the UI thread. The model takes from seconds to several
 //! minutes to write a complex SVG, so the menu command runs it on a thread of its own ([`start`])
 //! while editing goes on: the status bar shows it, and after the progress window's delay it shows
 //! how many tokens of SVG the model has written, with Cancel (also Esc, `imageTrace.cancelRuns`)
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use craft::host::PickRequest;
 use serde_json::{Value, json};
 use vectorcraft_doc::NodeId;
 use vectorcraft_doc::cancel::CancelToken;
@@ -202,4 +203,86 @@ pub(crate) fn shown(app: &VectorcraftApp) -> Option<export_progress::Shown> {
         cancel: "imageTrace.cancelRuns",
         hide: Some("imageTrace.hideRuns"),
     })
+}
+
+/// File › AI Redraw a Picture… (also the Home screen's and the empty canvas's button): a picture
+/// placed and redrawn in one step, for the user who starts from a file rather than a selection.
+pub const REDRAW_PICTURE: &str = "ui.aiRedrawPicture";
+
+/// The raster formats [`REDRAW_PICTURE`] offers: the model reads pixels, so vector and page
+/// formats are left out.
+const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
+
+/// [`REDRAW_PICTURE`]: with a file (`path`, or `name` and `dataBase64`), place it embedded,
+/// centred in the view of the active document (a new one sized to the picture when none is open),
+/// select it and start its redraw ([`start`], with `keepImage` and `creativity` when given; with
+/// `svg`, the command at once with that answer); without one, ask for the file first
+/// (`{pending: "fileDialog"}`, or null when no file dialog can be shown).
+pub fn redraw_picture(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if !given("path") && !given("dataBase64") {
+        let request = PickRequest::open("aiRedrawPicture").filter("Pictures", PICTURE_EXTENSIONS);
+        return Ok(crate::file_asks::ask(app, request, crate::file_asks::Owner::Free, |app, picked| {
+            let Some(file) = crate::file_asks::open_params(&picked) else { return Ok(Value::Null) };
+            redraw_picture(app, &Value::Object(file))
+        }));
+    }
+    let mut place = json!({ "link": false, "showImportOptions": false });
+    for k in ["path", "name", "dataBase64"] {
+        if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+            place[k] = v.clone();
+        }
+    }
+    let new_doc = app.session.active().is_none();
+    if new_doc {
+        app.run("file.new", json!({}))?;
+    }
+    let placed = crate::place::run(app, &place)?;
+    let id = placed["ids"].as_array().and_then(|ids| ids.first()).and_then(Value::as_u64).ok_or("the picture could not be placed")?;
+    // A new document takes the picture's size, so the redraw fills its artboard.
+    if new_doc {
+        app.run("select.set", json!({ "ids": [id] }))?;
+        app.run("artboard.fitToArt", json!({}))?;
+        let _ = app.run("view.fitArtboard", json!({}));
+    }
+    app.run("select.set", json!({ "ids": [id] }))?;
+    // imageTrace.aiRedraw's own options go with it; an answer given as `svg` needs no model.
+    let mut redraw = json!({ "id": id });
+    for k in ["svg", "keepImage", "creativity"] {
+        if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+            redraw[k] = v.clone();
+        }
+    }
+    if redraw.get("svg").is_some() { app.run(COMMAND, redraw) } else { start(app, redraw) }
+}
+
+/// The AI Redraw button the Control bar and the Properties panel show for a selected image or
+/// Image Trace object: the primary button, with the wand icon, so the app's headline feature is
+/// one click away. It runs [`COMMAND`] on the selection as the menu item does.
+pub(crate) fn button(app: &mut VectorcraftApp, ui: &mut egui::Ui) {
+    use craft::behavior::IconId;
+    use craft::theme::Variant;
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::primitives::IconSpec;
+    let shown = Button::new(tl!("AI Redraw"))
+        .variant(Variant::PRIMARY)
+        .icon(IconSpec::svg(IconId::new("wand-sparkles")))
+        .tooltip(tl!("Redraw the image as editable vector art with AI"))
+        .show(ui);
+    if shown.clicked() {
+        crate::menus::invoke(app, COMMAND, json!({}));
+    }
+}
+
+/// Whether the selection holds something AI Redraw can redraw: an image, or an Image Trace object
+/// (its source image is redrawn). The menus, the task bar and the right-click menu offer AI Redraw
+/// only then; the command itself still says why when it refuses.
+pub(crate) fn has_target(app: &VectorcraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.selection
+        .objects
+        .iter()
+        .filter_map(|id| st.doc.node(*id))
+        .any(|n| matches!(n.kind, vectorcraft_doc::NodeKind::Image(_)) || crate::panels::image_trace::is_trace(n))
 }

@@ -263,6 +263,8 @@ fn offer(app: &VectorcraftApp, images_memo: &mut Memo, smooth_memo: &mut Memo) -
         // Draw (Pencil) switches to the Pencil tool; Place Image picks files for the Place dialog.
         items.push((tl!("Draw (Pencil)"), "pencil", "tool.select", json!({"tool": "pencil"})));
         items.push((tl!("Place Image"), "image", "file.place", none()));
+        // A picture placed and redrawn with AI in one step.
+        items.push((tl!("AI Redraw a Picture"), "wand-sparkles", crate::ai_redraw_runs::REDRAW_PICTURE, none()));
     } else if shaping {
         // A basic shape tool's one action; its Fill, Stroke and Shape Properties follow as chips.
         items.push(edit_path());
@@ -276,7 +278,9 @@ fn offer(app: &VectorcraftApp, images_memo: &mut Memo, smooth_memo: &mut Memo) -
         // As in the reference app, an image offers Image Trace, Crop Image and Remove Background, and
         // traced art offers Expand (<https://community.adobe.com/announcements-651/contextual-task-bar-in-illustrator-2025-quick-actions-when-you-need-them-1546580>,
         // <https://community.adobe.com/announcements-651/ai-powered-image-editing-features-in-illustrator-1624061>).
+        // AI Redraw, SickustrationEX's headline feature, leads an image's actions.
         if n == 1 && is_image {
+            items.push((tl!("AI Redraw"), "wand-sparkles", crate::ai_redraw_runs::COMMAND, none()));
             items.push((tl!("Image Trace"), "image", TASK_BAR_IMAGE_TRACE, none()));
             items.push((tl!("Crop Image"), "dc-pf-crop", "ui.cropImage", none()));
             items.push((tl!("Remove Background"), "eraser", crate::addons::image::REMOVE_BACKGROUND, none()));
@@ -309,6 +313,7 @@ fn offer(app: &VectorcraftApp, images_memo: &mut Memo, smooth_memo: &mut Memo) -
                 items.push((tl!("Unite"), "squares-unite", "object.pathfinder.unite", none()));
             }
         } else if is_trace {
+            items.push((tl!("AI Redraw"), "wand-sparkles", crate::ai_redraw_runs::COMMAND, none()));
             items.push((tl!("Expand"), "maximize-2", "imageTrace.expand", none()));
             items.push((tl!("Concept to Vector"), "sparkles", crate::panels::concept_vector::OPEN, none()));
         } else if is_clip_group {
@@ -514,7 +519,12 @@ fn shown_task_bar(app: &mut VectorcraftApp, ui: &mut Ui, space: &CanvasSpace) ->
                     if IconButton::new(IconSpec::svg(IconId::new(icon))).label(*label).show(ui).clicked() {
                         run = Some((*cmd, params.clone()));
                     }
-                } else if Button::new(*label).variant(Variant::SECONDARY).icon(IconSpec::svg(IconId::new(icon))).show(ui).clicked() {
+                } else if Button::new(*label)
+                    .variant(if is_headline(cmd) { Variant::PRIMARY } else { Variant::SECONDARY })
+                    .icon(IconSpec::svg(IconId::new(icon)))
+                    .show(ui)
+                    .clicked()
+                {
                     run = Some((*cmd, params.clone()));
                 }
             }
@@ -642,7 +652,8 @@ impl Chip {
 /// (`window.taskBar.actions {action, visible?}`): each action's id, the command its button runs and
 /// the `tool` that command names, if any. An action that is off stays out of the bar, and More
 /// Options does not list it either; turning one off changes only the bar. Every action starts on.
-pub(crate) const TASK_BAR_ACTIONS: [(&str, &str, Option<&str>); 38] = [
+pub(crate) const TASK_BAR_ACTIONS: [(&str, &str, Option<&str>); 40] = [
+    ("aiRedraw", crate::ai_redraw_runs::COMMAND, None),
     ("imageTrace", TASK_BAR_IMAGE_TRACE, None),
     ("cropImage", "ui.cropImage", None),
     ("removeBackground", crate::addons::image::REMOVE_BACKGROUND, None),
@@ -675,6 +686,7 @@ pub(crate) const TASK_BAR_ACTIONS: [(&str, &str, Option<&str>); 38] = [
     ("duplicate", "edit.duplicate", None),
     ("drawPencil", "tool.select", Some("pencil")),
     ("placeImage", "file.place", None),
+    ("aiRedrawPicture", crate::ai_redraw_runs::REDRAW_PICTURE, None),
     ("fidelity", TASK_BAR_FIDELITY, None),
     ("smoothToolOptions", "tool.options", Some("smooth")),
     ("resizeArtboard", TASK_BAR_ARTBOARD_OPTIONS, None),
@@ -774,6 +786,12 @@ const TASK_BAR_DUPLICATE_ARTBOARDS: &str = "taskBar.duplicateArtboards";
 
 /// The Contextual Task Bar's Rearrange button with the Artboard tool.
 const TASK_BAR_REARRANGE_ARTBOARDS: &str = "taskBar.rearrangeArtboards";
+
+/// Whether the task bar shows the action `cmd` as its primary button: AI Redraw, the app's headline
+/// feature, stands out from the actions beside it.
+fn is_headline(cmd: &str) -> bool {
+    matches!(cmd, crate::ai_redraw_runs::COMMAND | crate::ai_redraw_runs::REDRAW_PICTURE)
+}
 
 /// Whether the task bar shows the action `cmd` as its icon alone (its label names it and is its tooltip).
 fn icon_only(cmd: &str) -> bool {

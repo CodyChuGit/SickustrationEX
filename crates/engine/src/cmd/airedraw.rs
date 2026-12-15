@@ -1,4 +1,4 @@
-//! Object › Image Trace › AI Redraw: an image redrawn as editable vector art by an image-to-SVG
+//! Object › AI Redraw: an image redrawn as editable vector art by an image-to-SVG
 //! model ([`vectorcraft_airedraw`]: Baidu's Unlimited-SVG, run in this process in Rust).
 //!
 //! Where Image Trace follows the image's colour edges, the model *redraws* it: it writes the SVG a
@@ -25,8 +25,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "imageTrace.aiRedraw",
         "AI Redraw",
-        ["Object", "Image Trace"],
-        None,
+        ["Object"],
+        Some("Cmd+Alt+Shift+R"),
         "{id?: image or Image Trace group (default: selection), svg?: text (the model's answer or any SVG; the model does not run: the app passes the answer it got on a thread of its own), keepImage?: false (true: the redraw is placed above the image, which stays; false: it takes the image's place), creativity?: 0-1 sampling temperature (default: Preferences › AI Redraw › Creativity; 0 for logos, diagrams and charts, about 0.6 for photos)} redraw the image as editable vector art with the image-to-SVG model (Unlimited-SVG, run in this process on an NVIDIA GPU or the CPU, from Preferences › AI Redraw › Model Folder or the Hugging Face cache): its SVG lands as one group named AI Redraw, clipped to the image's box and lined up with it, in one undo step. Without svg the command waits for the model (minutes for complex art) → {id, framing: \"canvas\" (the model drew on its padded square canvas, cut to the image's part) | \"picture\" (in the image's proportions) | \"fitted\" (neither: fitted into the image's box, aspect kept), characters (the length of the SVG), warnings}",
         has_doc,
         ai_redraw

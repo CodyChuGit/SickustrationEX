@@ -5522,14 +5522,16 @@ fn the_task_bar_traces_an_image_then_expands_the_trace() {
         let st = app.session.active().unwrap();
         st.selection.objects.first().and_then(|id| st.doc.node(*id)).cloned().unwrap()
     };
-    let first_action = |app: &mut VectorcraftApp| offer(app).and_then(|o| o.actions.first().map(|a| a.0));
     assert!(matches!(first(&app).kind, NodeKind::Image(_)));
-    assert_eq!(first_action(&mut app), Some("Image Trace"));
+    // AI Redraw leads, then Image Trace.
+    let actions = offer(&mut app).map(|o| o.actions.iter().map(|a| a.0).take(2).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(actions, ["AI Redraw", "Image Trace"]);
     click(&mut app, "Image Trace");
     assert_eq!(first(&app).name.as_deref(), Some("Image Trace"), "the image was traced");
     assert_eq!(app.ui.open_panel, None, "the Image Trace panel is left as it was");
 
-    assert_eq!(first_action(&mut app), Some("Expand"));
+    let actions = offer(&mut app).map(|o| o.actions.iter().map(|a| a.0).take(2).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(actions, ["AI Redraw", "Expand"]);
     click(&mut app, "Expand");
     let expanded = first(&app);
     assert_ne!(expanded.name.as_deref(), Some("Image Trace"), "the trace was expanded");
@@ -5629,6 +5631,51 @@ fn the_task_bar_opens_concept_to_vector_for_a_selected_image() {
     app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
     let actions = task_bar_actions(&mut app);
     assert!(!actions.is_empty() && !actions.contains(&"Concept to Vector"), "{actions:?}");
+}
+
+/// A 40 × 20 PNG, as `file.place` takes it in `dataBase64`.
+fn wide_png() -> String {
+    let raw = (0..40 * 20).flat_map(|i| if i % 40 < 20 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let img = craft_image_codecs::Image::from_raw(40, 20, craft_image_codecs::ChannelLayout::Rgba, craft_image_codecs::SampleType::U8, raw).unwrap();
+    vectorcraft_format::base64_encode(
+        &craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap(),
+    )
+}
+
+/// AI Redraw leads a selected image's Contextual Task Bar and is in its right-click menu; a
+/// rectangle offers it nowhere, and the empty canvas offers AI Redraw a Picture.
+#[test]
+fn ai_redraw_leads_the_task_bar_of_a_selected_image() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    app.session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    app.select_tool("selection");
+    assert!(task_bar_actions(&mut app).contains(&"AI Redraw a Picture"), "{:?}", task_bar_actions(&mut app));
+    app.run("file.place", json!({"name": "wide.png", "dataBase64": wide_png(), "link": false, "at": [200, 150]})).unwrap();
+    assert_eq!(task_bar_actions(&mut app).first(), Some(&"AI Redraw"));
+    assert!(crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND));
+    app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    assert!(!task_bar_actions(&mut app).contains(&"AI Redraw"));
+    assert!(!crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND), "dimmed for a rectangle");
+}
+
+/// AI Redraw a Picture with no document open places the picture in a new document whose artboard
+/// takes the picture's size, and redraws it in its place in one undo step.
+#[test]
+fn ai_redraw_a_picture_places_and_redraws_it_in_a_new_document() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    assert!(app.session.active().is_none());
+    let svg = "<svg viewBox=\"0 0 40 20\"><rect width=\"20\" height=\"20\"/></svg>";
+    let p = json!({"name": "wide.png", "dataBase64": wide_png(), "svg": svg});
+    let r = app.run(crate::ai_redraw_runs::REDRAW_PICTURE, p).unwrap();
+    let st = app.session.active().expect("a new document");
+    let redraw = st.doc.node(vectorcraft_doc::NodeId(r["id"].as_u64().unwrap())).unwrap();
+    assert_eq!(redraw.name.as_deref(), Some("AI Redraw"));
+    let board = st.doc.artboards[0].rect;
+    assert!((board.width() / board.height() - 2.0).abs() < 0.01, "the artboard takes the 2:1 picture's shape: {board:?}");
+    app.run("edit.undo", json!({})).unwrap();
+    let mut images = 0;
+    app.session.active().unwrap().doc.walk(|n| images += usize::from(matches!(n.kind, vectorcraft_doc::NodeKind::Image(_))));
+    assert_eq!(images, 1, "undo brings the picture back");
 }
 
 /// A selected group's Contextual Task Bar offers Ungroup and Isolate. While an opacity mask is
