@@ -4,7 +4,7 @@
 //! keys and values; as tensor operations that was some forty GPU launches per layer. The kernels
 //! in `kernels/attn_decode.cu` do it in three. Without the `cuda` feature, or when a layer does
 //! not fit what the kernels handle, this answers `None` and the caller runs the tensor path;
-//! `UNLIMITED_SVG_FUSED=0` forces that path.
+//! `UNLIMITED_SVG_FUSED=0` forces that path, and `UNLIMITED_SVG_FUSED_ATTENTION=0` only here.
 
 use crate::{
     config::DeepseekV2Config,
@@ -29,6 +29,12 @@ impl std::fmt::Debug for FusedAttention {
     }
 }
 
+/// `UNLIMITED_SVG_FUSED_ATTENTION=0` turns off just this kernel, to time it against the tensor path.
+fn wanted() -> bool {
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WANTED.get_or_init(|| std::env::var_os("UNLIMITED_SVG_FUSED_ATTENTION").is_none_or(|value| value != "0"))
+}
+
 /// What one attention step needs besides its input.
 pub struct Step<'a> {
     pub rope: Option<(&'a Tensor, &'a Tensor)>,
@@ -39,7 +45,7 @@ pub struct Step<'a> {
 /// The attention output for one token (shaped like `x`) and the new cache row, or `None` when
 /// the fused kernels do not apply.
 pub fn attention(x: &Tensor, weights: &AttentionWeights, cfg: &DeepseekV2Config, step: Step<'_>) -> Result<Option<(Tensor, KvCacheChunk)>> {
-    if !crate::fused_moe::wanted() || step.bias.is_some() {
+    if !crate::fused_moe::wanted() || !wanted() || step.bias.is_some() {
         return Ok(None);
     }
     #[cfg(feature = "cuda")]
@@ -65,6 +71,8 @@ mod cuda {
     const THREADS: u32 = 256;
     const WARPS: u32 = THREADS / 32;
     const SHARED_LIMIT: usize = 48 * 1024;
+    /// Cached positions per block of `attn_partial`; matches `CHUNK` in the kernel.
+    const CHUNK: usize = 64;
 
     pub(super) struct Table {
         /// The q, k and v projection weights.
@@ -96,8 +104,8 @@ mod cuda {
             && rope_dim <= head_dim
             && head_dim.is_multiple_of(4)
             && hidden.is_multiple_of(4)
-            && head_dim <= THREADS as usize
-            && (THREADS as usize).is_multiple_of(head_dim)
+            && head_dim.is_multiple_of(32)
+            && head_dim <= 1024
             && hidden * 4 <= SHARED_LIMIT;
         if !fits {
             return Ok(None);
@@ -166,7 +174,7 @@ mod cuda {
             }
             capacity = dims[2];
         }
-        if (heads * (past + 1)) as u64 > u32::MAX as u64 {
+        if past >= i32::MAX as usize / 2 {
             return Ok(None);
         }
 
@@ -194,19 +202,20 @@ mod cuda {
         };
 
         let stream = device.cuda_stream();
-        let len = past + 1;
+        let chunks = (past + 1).div_ceil(CHUNK);
+        let chunks_i = chunks as i32;
         // SAFETY: every element of these buffers is written by the kernels below before it is read.
-        let (mut qkv, mut scores, mut k_out, mut v_out, mut mixed, mut out) = unsafe {
+        let (mut qkv, mut partial, mut k_out, mut v_out, mut mixed, mut out) = unsafe {
             (
                 device.alloc::<f32>(3 * width)?,
-                device.alloc::<f32>(heads * len)?,
+                device.alloc::<f32>(heads * chunks * (head_dim + 2))?,
                 device.alloc::<f32>(width)?,
                 device.alloc::<f32>(width)?,
                 device.alloc::<f32>(width)?,
                 device.alloc::<f32>(hidden)?,
             )
         };
-        let (hidden_i, width_i, heads_i, head_dim_i, rope_dim_i) = (hidden as i32, width as i32, heads as i32, head_dim as i32, rope_dim as i32);
+        let (hidden_i, width_i, heads_i, rope_dim_i) = (hidden as i32, width as i32, heads as i32, rope_dim as i32);
         let (three, one, past_i, capacity_i) = (3i32, 1i32, past as i32, capacity as i32);
         let inv_scale = (1.0 / (head_dim as f64).sqrt()) as f32;
 
@@ -223,32 +232,31 @@ mod cuda {
         // `3 × width` floats, and the shared memory fits.
         unsafe { launch.launch(config) }?;
 
-        let attend = device.get_or_load_custom_func("attn_decode", MODULE, ATTN_DECODE)?;
-        let mut launch = stream.launch_builder(&attend);
+        let partial_fn = device.get_or_load_custom_func("attn_partial", MODULE, ATTN_DECODE)?;
+        let mut launch = stream.launch_builder(&partial_fn);
         launch.arg(&qkv).arg(&cos_in).arg(&sin_in).arg(&rope_dim_i);
         match cache_slices {
             Some((k, v)) => launch.arg(k).arg(v),
             None => launch.arg(&qkv).arg(&qkv),
         };
-        launch
-            .arg(&past_i)
-            .arg(&capacity_i)
-            .arg(&head_dim_i)
-            .arg(&heads_i)
-            .arg(&inv_scale)
-            .arg(&mut scores)
-            .arg(&mut k_out)
-            .arg(&mut v_out)
-            .arg(&mut mixed);
+        launch.arg(&past_i).arg(&capacity_i).arg(&heads_i).arg(&inv_scale).arg(&mut partial).arg(&mut k_out).arg(&mut v_out);
         let config = LaunchConfig {
-            grid_dim: (heads as u32, 1, 1),
-            block_dim: (THREADS, 1, 1),
-            shared_mem_bytes: ((2 * head_dim + 32 + THREADS as usize) * 4) as u32,
+            grid_dim: (heads as u32, chunks as u32, 1),
+            block_dim: (head_dim as u32, 1, 1),
+            shared_mem_bytes: ((2 * head_dim + CHUNK) * 4) as u32,
         };
-        // SAFETY: arguments match `attn_decode`; the cache buffers are `heads × capacity ×
+        // SAFETY: arguments match `attn_partial`; the cache buffers are `heads × capacity ×
         // head_dim` f32 with `past` rows written (with no cache `past` is 0 and they are never
-        // read), `cos_in`/`sin_in` hold `rope_dim` floats, `scores` holds `heads × (past + 1)`,
-        // the outputs hold `width` floats each, and the shared memory fits.
+        // read), `cos_in`/`sin_in` hold `rope_dim` floats, `partial` holds `heads × chunks ×
+        // (head_dim + 2)` floats, `k_out`/`v_out` hold `width`, and the shared memory fits.
+        unsafe { launch.launch(config) }?;
+
+        let combine = device.get_or_load_custom_func("attn_combine", MODULE, ATTN_DECODE)?;
+        let mut launch = stream.launch_builder(&combine);
+        launch.arg(&partial).arg(&chunks_i).arg(&mut mixed);
+        let config = LaunchConfig { grid_dim: (heads as u32, 1, 1), block_dim: (head_dim as u32, 1, 1), shared_mem_bytes: 0 };
+        // SAFETY: arguments match `attn_combine`; `partial` was filled for every chunk of every
+        // head above, and `mixed` holds `width` floats.
         unsafe { launch.launch(config) }?;
 
         let mut launch = stream.launch_builder(&gemv);
