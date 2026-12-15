@@ -195,7 +195,22 @@ mod tests {
                 if dx * dx + dy * dy < 600.0 * 600.0 { image::Rgb([220, 30, 30]) } else { image::Rgb([255, 255, 255]) }
             })),
         };
-        let picture = picture.resize_exact(CANVAS, CANVAS, image::imageops::FilterType::CatmullRom);
+        // As the app and the model card prepare it: onto white, scaled to fit with its aspect kept,
+        // centred on a gray square (a stretched picture comes back as a squashed drawing).
+        let rgba = picture.to_rgba8();
+        let flat = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let p = rgba.get_pixel(x, y).0;
+            let a = u32::from(p[3]);
+            let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+            image::Rgb([over(p[0]), over(p[1]), over(p[2])])
+        });
+        let (w, h) = (f64::from(flat.width().max(1)), f64::from(flat.height().max(1)));
+        let side = f64::from(CANVAS);
+        let (nw, nh) = if w > h { (side, (h / w * side).round().max(1.0)) } else { ((w / h * side).round().max(1.0), side) };
+        let scaled = image::imageops::resize(&flat, nw as u32, nh as u32, image::imageops::FilterType::CatmullRom);
+        let mut canvas = image::RgbImage::from_pixel(CANVAS, CANVAS, image::Rgb([127; 3]));
+        image::imageops::replace(&mut canvas, &scaled, ((side - nw) * 0.5).round() as i64, ((side - nh) * 0.5).round() as i64);
+        let picture = DynamicImage::ImageRgb8(canvas);
         let started = std::time::Instant::now();
         let model = UnlimitedSvg::load(&dir, Accel::best()).unwrap();
         let loaded = started.elapsed();
