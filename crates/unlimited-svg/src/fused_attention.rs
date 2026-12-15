@@ -2,7 +2,7 @@
 //!
 //! For one token, attention is three small matrix-vector products and a pass over the cached
 //! keys and values; as tensor operations that was some forty GPU launches per layer. The kernels
-//! in `kernels/attn_decode.cu` do it in three. Without the `cuda` feature, or when a layer does
+//! in `kernels/attn_decode.cu` do it in four. Without the `cuda` feature, or when a layer does
 //! not fit what the kernels handle, this answers `None` and the caller runs the tensor path;
 //! `UNLIMITED_SVG_FUSED=0` forces that path, and `UNLIMITED_SVG_FUSED_ATTENTION=0` only here.
 
