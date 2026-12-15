@@ -21,3 +21,7 @@ vectorcraft-trace = { workspace = true }
 image = { workspace = true }
 thiserror = { workspace = true }
 unlimited-svg = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Its tests run the model code as the apps build it (`native`), in every test run.
+vectorcraft-airedraw = { path = ".", features = ["native"] }

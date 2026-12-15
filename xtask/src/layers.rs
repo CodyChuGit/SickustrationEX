@@ -68,6 +68,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("plugin-worker", Class::Exempt),
     ("thumbnail-handler", Class::Exempt),
     ("cut", Class::Layer(3)),
+    // The image-to-SVG model runs on its own; AI Redraw wraps it next to Image Trace.
+    ("unlimited-svg", Class::Standalone),
+    ("airedraw", Class::Layer(3)),
 ];
 
 /// Explicit orderings *within* a layer (earlier may be used by later).

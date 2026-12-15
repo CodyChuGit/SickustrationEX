@@ -10,6 +10,7 @@
 //! goes on, then hands the answer in. With `svg`, the model does not run, so the command also works
 //! on the web, in builds without the model, and in tests.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use craft_geom::{Affine, Rect};
@@ -70,6 +71,8 @@ fn model_dir(_: &Session) -> Result<std::path::PathBuf> {
 pub struct AiRedrawJob {
     doc: u64,
     target: NodeId,
+    /// Read only by [`AiRedrawJob::run`], which the web build doesn't have.
+    #[cfg(not(target_arch = "wasm32"))]
     bytes: Arc<Vec<u8>>,
     #[cfg_attr(not(feature = "ai-native"), allow(dead_code))]
     model: std::path::PathBuf,
@@ -128,7 +131,18 @@ impl Session {
         let st = self.doc()?;
         let blob = st.doc.images.get(&image.key).ok_or_else(|| EngineError::Other(format!("image data `{}` is missing", image.key)))?;
         let params = if p.is_object() { p.clone() } else { json!({}) };
-        Ok(AiRedrawJob { doc: st.uid, target, bytes: Arc::clone(&blob.bytes), model, creativity, params })
+        // The web build checks the image is there but never runs the model on it.
+        #[cfg(target_arch = "wasm32")]
+        let _ = blob;
+        Ok(AiRedrawJob {
+            doc: st.uid,
+            target,
+            #[cfg(not(target_arch = "wasm32"))]
+            bytes: Arc::clone(&blob.bytes),
+            model,
+            creativity,
+            params,
+        })
     }
 }
 

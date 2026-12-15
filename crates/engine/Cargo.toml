@@ -150,6 +150,8 @@ vectorcraft-eps = { workspace = true, features = ["work-count"] }
 # measured against locked artboards.
 vectorcraft-doc = { workspace = true, features = ["symbol-read-count", "locked-artboard-count"] }
 wat = { workspace = true }
+# AI Redraw's tests run the model code as the apps build it (`ai-native`), in every test run.
+vectorcraft-engine = { path = ".", features = ["ai-native"] }
 # Zstandard streams for the Illustrator editing data fuzz tests.
 ruzstd = { workspace = true }
 # The JavaScript parser's lexer, compared with the script checker's on the same scripts.
