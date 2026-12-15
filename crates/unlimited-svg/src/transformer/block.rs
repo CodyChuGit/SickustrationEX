@@ -1,6 +1,7 @@
 // Adapted from deepseek-ocr.rs (Apache-2.0); changed for SickustrationEX, see NOTICE.md.
 use crate::{
     config::DeepseekV2Config,
+    core::profile,
     transformer::{
         cache::{KvCacheChunk, KvCacheEntry},
         weights::{AttentionWeights, DenseMlpWeights, LinearWeights, MlpWeights, MoeWeights, TransformerBlockWeights},
@@ -133,35 +134,44 @@ impl<'a> TransformerBlock<'a> {
         past_key_value: Option<&KvCacheEntry>,
         use_cache: bool,
     ) -> Result<BlockOutput> {
-        let residual_f32 = hidden_states.to_dtype(DType::F32)?;
-        let w_in = self.weights.input_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
-        let normed_f32 = rms_norm_slow(&residual_f32, &w_in, self.cfg.rms_norm_eps).context("input rms norm failed")?;
+        let (residual_f32, normed_f32) = profile::stage("decode.norms", hidden_states.device(), || {
+            let residual_f32 = hidden_states.to_dtype(DType::F32)?;
+            let w_in = self.weights.input_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
+            let normed_f32 = rms_norm_slow(&residual_f32, &w_in, self.cfg.rms_norm_eps).context("input rms norm failed")?;
+            Ok((residual_f32, normed_f32))
+        })?;
 
-        let (attn_out, mut present_cache) = attention_forward_f32_keep(
-            &normed_f32,
-            &self.weights.attention,
-            self.cfg,
-            additive_attn_bias,
-            rope,
-            past_key_value,
-            use_cache,
-            hidden_states.dtype(),
-        )
-        .context("attention forward f32 keep failed")?;
+        let device = hidden_states.device();
+        let (attn_out, mut present_cache) = profile::stage("decode.attention", device, || {
+            attention_forward_f32_keep(
+                &normed_f32,
+                &self.weights.attention,
+                self.cfg,
+                additive_attn_bias,
+                rope,
+                past_key_value,
+                use_cache,
+                hidden_states.dtype(),
+            )
+            .context("attention forward f32 keep failed")
+        })?;
         if let Some(chunk) = present_cache.as_mut() {
             chunk.key_t = chunk.key_t.contiguous()?;
             chunk.value = chunk.value.contiguous()?;
         }
 
-        let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
-
-        let w_post = self.weights.post_attention_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
-        let normed2 = rms_norm_slow(&post_attn, &w_post, self.cfg.rms_norm_eps).context("post-attention rms norm failed")?;
+        let (post_attn, normed2) = profile::stage("decode.norms", device, || {
+            let post_attn = residual_f32.add(&attn_out).context("residual add (attention)")?;
+            let w_post = self.weights.post_attention_layernorm.weight.to_dtype(DType::F32)?.contiguous()?;
+            let normed2 = rms_norm_slow(&post_attn, &w_post, self.cfg.rms_norm_eps).context("post-attention rms norm failed")?;
+            Ok((post_attn, normed2))
+        })?;
 
         let (mlp_out_f32, aux_loss) = match &self.weights.mlp {
-            MlpWeights::Dense(dense) => (run_dense_mlp_f32_keep(&normed2, dense, self.cfg)?, None),
+            MlpWeights::Dense(dense) => (profile::stage("decode.dense_mlp", device, || run_dense_mlp_f32_keep(&normed2, dense, self.cfg))?, None),
             MlpWeights::Moe(moe) => {
-                let out = run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?;
+                let out =
+                    profile::stage("decode.moe", device, || Ok(run_moe(layer_idx, &normed2, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?))?;
                 (out, None)
             }
         };
@@ -233,8 +243,8 @@ fn attention_forward_f32_keep(
     let past_len = if let Some(cache) = past_key_value {
         let past_len = cache.seq_len();
         if past_len > 0 {
-            let key_view = cache.key_view()?.contiguous()?;
-            let value_view = cache.value_view()?.contiguous()?;
+            let key_view = cache.key_view()?;
+            let value_view = cache.value_view()?;
             cache_key_t_view = Some(key_view.to_dtype(DType::F32)?);
             cache_value_view = Some(value_view.to_dtype(DType::F32)?);
         }

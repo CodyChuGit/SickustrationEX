@@ -1121,10 +1121,14 @@ impl DeepseekOcrModel {
                 .unsqueeze(0)?
                 .unsqueeze(0)?;
             decode_inputs = cast_dtype_owned(decode_inputs, decode_input_dtype, "failed to cast decode input embedding")?;
-            let decode = self.forward(None, Some(&decode_inputs), None, None, None, None, None, Some(guard.cache()), true)?;
+            let device = self.device().clone();
+            let decode = crate::core::profile::stage("decode.step (whole)", &device, || {
+                self.forward(None, Some(&decode_inputs), None, None, None, None, None, Some(guard.cache()), true)
+            })?;
             let next_logits =
                 decode.logits.get(0).context("decode logits missing batch dimension")?.get(0).context("decode logits missing timestep")?;
-            current = select_token_id(&next_logits, &options, &context_tokens, &mut rng)?;
+            current =
+                crate::core::profile::stage("decode.pick_token", &device, || select_token_id(&next_logits, &options, &context_tokens, &mut rng))?;
 
             // step=N selects token N from logits given prompt + first N tokens.
             if let Some(eos) = options.eos_token_id
