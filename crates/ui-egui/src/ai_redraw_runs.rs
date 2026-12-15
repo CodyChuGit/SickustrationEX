@@ -205,7 +205,7 @@ pub(crate) fn shown(app: &VectorcraftApp) -> Option<export_progress::Shown> {
     })
 }
 
-/// File › AI Redraw a Picture… (also the Home screen's and the empty canvas's button): a picture
+/// File › AI Redraw a Picture… (also the Home screen's first card): a picture
 /// placed and redrawn in one step, for the user who starts from a file rather than a selection.
 pub const REDRAW_PICTURE: &str = "ui.aiRedrawPicture";
 

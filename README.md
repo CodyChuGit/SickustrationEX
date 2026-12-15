@@ -116,7 +116,7 @@ picks the wrong GPU architecture. With CUDA 13 on Windows, also `set NVCC_PREPEN
    pick a logo, icon, chart, diagram or illustration. That's it: the picture is placed and the
    redraw starts.
 2. Already have a picture in the document? Select it and click **AI Redraw**: it leads the
-   Contextual Task Bar, the Control bar and the Properties panel's Quick Actions, and it's in the
+   Control bar and the Properties panel's Quick Actions, and it's in the
    right-click menu, in **Object › AI Redraw** and on **Ctrl+Alt+Shift+R** (**Cmd+Option+Shift+R** on a Mac).
 3. The model loads on the first redraw (it stays loaded for the next) and writes the SVG off the
    UI thread. The status bar counts the tokens as it goes, and **Esc** cancels.
@@ -207,7 +207,7 @@ command that places what the model writes.
 
 - **One click away.** The Home screen's first card, **AI Redraw a Picture…**, picks, places and redraws a
   picture in one go. With a picture or Image Trace object selected, **AI Redraw** is the first,
-  highlighted button of the Contextual Task Bar, the Control bar and Properties › Quick Actions,
+  highlighted button of the Control bar and Properties › Quick Actions,
   and it's in the right-click menu, **Object › AI Redraw** and **Ctrl+Alt+Shift+R**.
 - **The progress window** counts the tokens as the model writes them, with **Cancel** (stops the
   model between tokens) and **Continue in Background**.

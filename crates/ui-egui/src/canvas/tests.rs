@@ -5522,16 +5522,14 @@ fn the_task_bar_traces_an_image_then_expands_the_trace() {
         let st = app.session.active().unwrap();
         st.selection.objects.first().and_then(|id| st.doc.node(*id)).cloned().unwrap()
     };
+    let first_action = |app: &mut VectorcraftApp| offer(app).and_then(|o| o.actions.first().map(|a| a.0));
     assert!(matches!(first(&app).kind, NodeKind::Image(_)));
-    // AI Redraw leads, then Image Trace.
-    let actions = offer(&mut app).map(|o| o.actions.iter().map(|a| a.0).take(2).collect::<Vec<_>>()).unwrap_or_default();
-    assert_eq!(actions, ["AI Redraw", "Image Trace"]);
+    assert_eq!(first_action(&mut app), Some("Image Trace"));
     click(&mut app, "Image Trace");
     assert_eq!(first(&app).name.as_deref(), Some("Image Trace"), "the image was traced");
     assert_eq!(app.ui.open_panel, None, "the Image Trace panel is left as it was");
 
-    let actions = offer(&mut app).map(|o| o.actions.iter().map(|a| a.0).take(2).collect::<Vec<_>>()).unwrap_or_default();
-    assert_eq!(actions, ["AI Redraw", "Expand"]);
+    assert_eq!(first_action(&mut app), Some("Expand"));
     click(&mut app, "Expand");
     let expanded = first(&app);
     assert_ne!(expanded.name.as_deref(), Some("Image Trace"), "the trace was expanded");
@@ -5642,19 +5640,16 @@ fn wide_png() -> String {
     )
 }
 
-/// AI Redraw leads a selected image's Contextual Task Bar and is in its right-click menu; a
-/// rectangle offers it nowhere, and the empty canvas offers AI Redraw a Picture.
+/// AI Redraw (its menu items, the right-click menu's and its shortcut) is on for a selected image
+/// and off for a rectangle, which it can't redraw.
 #[test]
-fn ai_redraw_leads_the_task_bar_of_a_selected_image() {
+fn ai_redraw_is_offered_for_a_selected_image_only() {
     let mut app = VectorcraftApp::new(Session::new(), Default::default());
     app.session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     app.select_tool("selection");
-    assert!(task_bar_actions(&mut app).contains(&"AI Redraw a Picture"), "{:?}", task_bar_actions(&mut app));
     app.run("file.place", json!({"name": "wide.png", "dataBase64": wide_png(), "link": false, "at": [200, 150]})).unwrap();
-    assert_eq!(task_bar_actions(&mut app).first(), Some(&"AI Redraw"));
     assert!(crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND));
     app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
-    assert!(!task_bar_actions(&mut app).contains(&"AI Redraw"));
     assert!(!crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND), "dimmed for a rectangle");
 }
 

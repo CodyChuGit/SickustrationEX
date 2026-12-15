@@ -15,10 +15,10 @@ charts, UI and illustrations.
 AI Redraw is the app's headline feature, so it is never more than one click away:
 
 - **No document open:** the Home screen's first card, **AI Redraw a Picture…** (also **File › AI Redraw a
-  Picture…**, and the empty canvas's task bar) picks a picture, places it in a new document sized to
+  Picture…**) picks a picture, places it in a new document sized to
   it and starts the redraw (`ui.aiRedrawPicture`).
 - **A picture or Image Trace object selected:** **AI Redraw** is the first, highlighted button of the
-  Contextual Task Bar, the Control bar and the Properties panel's Quick Actions, and it is in the
+  Control bar and the Properties panel's Quick Actions, and it is in the
   right-click menu and in **Object › AI Redraw** (Ctrl+Alt+Shift+R; Cmd+Option+Shift+R on a Mac).
 
 ## What it does
