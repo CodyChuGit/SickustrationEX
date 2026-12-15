@@ -42,9 +42,9 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/sx/hero.gif" alt="The same still-life picture twice, side by side. The left copy goes through the classic Image Trace (High Fidelity Photo); the right one through Object, Image Trace, AI Redraw, and Unlimited-SVG's answer lands as editable vector art. In Outline view the trace is hundreds of stacked colour bands, while the redraw is a few clean shapes: a vase, a bowl, a sphere, a bottle, the table and the wall" width="100%">
+  <img src="docs/images/sx/hero.gif" alt="The Neon Drive poster as a picture on the left. On the right, Unlimited-SVG draws it as SVG in the order it wrote it: the gradient sky and stars, the striped sun, the mountains, the perspective grid, then the glowing NEON DRIVE title and the small lettering, while the SVG source streams underneath" width="100%">
   <br>
-  <sub><b>AI Redraw vs Image Trace</b>: the same picture, twice. Image Trace (left) cuts it into 207 paths and 2,952 anchors of colour bands. Unlimited-SVG (right) redraws it as about 15 shapes with 12 gradients: a vase, a bowl, a sphere, a bottle, the table and the wall, each one you can pick up and edit. The model's answer is real and unedited, from the first full-weights run on an RTX 5090 (1,780 tokens in 220 s). This clip was recorded on a machine without the model, so the app was handed that answer through <code>imageTrace.aiRedraw {svg}</code>, the same command that places what the model writes.</sub>
+  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, reads a picture and writes it out as SVG, one shape at a time: sky, stars, sun, mountains, grid, then the glowing title. This is the model's real, unedited answer from an RTX 5090 (2,055 tokens in 393 s), replayed in the order it wrote it and sped up. The result is editable vector art: gradients, a clip-path, a pattern of stars and live text.</sub>
 </p>
 
 <br>
@@ -162,8 +162,22 @@ detailed picture) is not in the clips.
 ### AI Redraw
 
 <p align="center">
-  <img src="docs/images/sx/redraw-vs-trace.gif" alt="The Dusk poster twice, side by side: Image Trace on the left, AI Redraw on the right. In Outline view the trace is stacks of colour bands, while the redraw is the sky, the sun, the hills, the trees and the title as separate shapes" width="100%">
+  <img src="docs/images/sx/redraw-city.gif" alt="A perspective city picture on the left; on the right Unlimited-SVG draws the sky, the sun, the ground, then the building's two faces and its rows of lit and dark windows one group at a time" width="100%">
 </p>
+
+A building in two-point perspective, redrawn window by window: 2,784 tokens in 465 s on an RTX 5090,
+replayed in the order the model wrote it ([how the replay is made](docs/redraw-samples/animate.py)).
+In the app, the answer lands as one group you can edit. Here it is next to the classic Image Trace
+on the same picture:
+
+<p align="center">
+  <img src="docs/images/sx/redraw-vs-trace.gif" alt="The same still-life picture twice, side by side in the app. The left copy goes through Image Trace (High Fidelity Photo); the right one through Object, Image Trace, AI Redraw. In Outline view the trace is hundreds of stacked colour bands, while the redraw is a few clean shapes: a vase, a bowl, a sphere, a bottle, the table and the wall" width="100%">
+</p>
+
+Image Trace cuts the still life into 207 paths and 2,952 anchors of colour bands. Unlimited-SVG
+redraws it as about 15 shapes with 12 gradients. This clip was recorded on a machine without the
+model, so the app was handed the 5090's answer through `imageTrace.aiRedraw {svg}`, the same
+command that places what the model writes.
 
 **Object › Image Trace › AI Redraw** sends the selected picture through the model and places what
 it draws:
@@ -229,7 +243,7 @@ memory than the 6.7 GB download.
 
 | Setup | What to expect | Status |
 |---|---|---|
-| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: logo in 14 s, a detailed illustration in 3–4 minutes |
+| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: logo in 14 s, a detailed poster in 4–8 minutes |
 | **RTX 3090 / 4090** (24 GB) | Should fit, with little room to spare (the 5090 peaked at about 22 GB) | ⚪ not tested yet |
 | **12–16 GB cards** | Probably too small with the F32 copies; a lean mode without them is on the roadmap | ⚪ not tested yet |
 | **CPU** (32 GB+ RAM) | Works anywhere, F32; a complex redraw can take a long time | 🟢 runs; the whole pipeline is tested on a small random-weight model in the test suite |
@@ -242,6 +256,8 @@ Measured on an RTX 5090 (driver 621.24, CUDA 13.4), the model's whole answer, un
 | Si logo, 1024 × 1024 | 362 | 13.6 s | 26.7 | 21.5 GB |
 | Still life, 1200 × 771 | 1,780 | 220 s | 8.1 | 21.9 GB |
 | Dusk poster, 600 × 800 | 1,699 | 257 s | 6.6 | 22.1 GB |
+| Neon Drive poster, 720 × 900 | 2,055 | 393 s | 5.2 | 21.5 GB |
+| Perspective city, 1600 × 1000 | 2,784 | 465 s | 6.0 | 21.5 GB |
 
 Loading takes about 3 seconds once the file is cached. The token rate on detailed pictures is lower
 than it should be, and finding out why is next on the roadmap. Full notes:
