@@ -1,0 +1,259 @@
+//! Our own CUDA kernels for the small steps of decoding around the layers: RMSNorm with its
+//! residual add, the vocabulary projection and the greedy pick of the next token.
+//!
+//! Each RMSNorm was a weight cast and six tensor launches, three times a layer, which made the
+//! norms the largest stage of a token once attention and the experts ran fused. The greedy pick
+//! copied every logit to the CPU to find the largest. The kernels in `kernels/ops_decode.cu` do
+//! a norm and its residual add in one launch and pick the token on the GPU.
+//!
+//! Without the `cuda` feature, or for inputs the kernels do not handle, these answer `None` and
+//! the caller runs the tensor path. `UNLIMITED_SVG_FUSED=0` forces the tensor path.
+
+use anyhow::Result;
+use candle_core::Tensor;
+
+/// `x + delta` (or `x` without `delta`) and its RMSNorm scaled by `weight`, for f32 `x` on the
+/// GPU and a bf16 `weight`; `None` when the kernel does not apply.
+pub fn rms_norm(x: &Tensor, delta: Option<&Tensor>, weight: &Tensor, eps: f32) -> Result<Option<(Tensor, Tensor)>> {
+    if !crate::fused_moe::wanted() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::rms_norm(x, delta, weight, eps)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (x, delta, weight, eps);
+        Ok(None)
+    }
+}
+
+/// `x · weightᵀ` for one f32 row `x` on the GPU and a bf16 `weight`, shaped `(1, rows)`; `None`
+/// when the kernel does not apply.
+pub fn linear_row(x: &Tensor, weight: &Tensor) -> Result<Option<Tensor>> {
+    if !crate::fused_moe::wanted() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::linear_row(x, weight)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (x, weight);
+        Ok(None)
+    }
+}
+
+/// The index of the largest finite logit, the first on a tie, for f32 logits on the GPU.
+/// `Some(None)` when no logit is finite; `None` when the kernel does not apply.
+pub fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
+    if !crate::fused_moe::wanted() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::greedy(logits)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = logits;
+        Ok(None)
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[allow(unsafe_code)]
+mod cuda {
+    use super::{Result, Tensor};
+    use crate::fused_moe::cuda::{address, ptx::OPS_DECODE};
+    use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg};
+    use candle_core::{CudaDevice, CudaStorage, DType, Device, Shape, Storage, op::BackpropOp};
+
+    const MODULE: &str = "unlimited_svg_ops_decode";
+    const THREADS: u32 = 256;
+    const WARPS: u32 = THREADS / 32;
+    const SHARED_LIMIT: usize = 48 * 1024;
+    /// Threads of `argmax_f32`; matches its shared arrays.
+    const PICK_THREADS: u32 = 1024;
+
+    /// The f32 elements of a contiguous CUDA tensor, run through `work` with its device.
+    fn with_f32<T>(x: &Tensor, work: impl FnOnce(&CudaDevice, CudaView<'_, f32>) -> Result<Option<T>>) -> Result<Option<T>> {
+        if x.dtype() != DType::F32 {
+            return Ok(None);
+        }
+        let (storage, layout) = x.storage_and_layout();
+        let Storage::Cuda(storage) = &*storage else { return Ok(None) };
+        if !layout.is_contiguous() {
+            return Ok(None);
+        }
+        let start = layout.start_offset();
+        let view = storage.as_cuda_slice::<f32>()?.slice(start..start + x.elem_count());
+        work(&storage.device, view)
+    }
+
+    fn wrap(out: CudaSlice<f32>, device: &CudaDevice, shape: impl Into<Shape>) -> Tensor {
+        let out = CudaStorage::wrap_cuda_slice(out, device.clone());
+        Tensor::from_storage(Storage::Cuda(out), shape, BackpropOp::none(), false)
+    }
+
+    pub(super) fn rms_norm(x: &Tensor, delta: Option<&Tensor>, weight: &Tensor, eps: f32) -> Result<Option<(Tensor, Tensor)>> {
+        if !matches!(x.device(), Device::Cuda(_)) {
+            return Ok(None);
+        }
+        let n = x.dims().last().copied().unwrap_or(0);
+        if n == 0 || weight.dims() != [n] || delta.is_some_and(|delta| delta.shape() != x.shape()) {
+            return Ok(None);
+        }
+        let Some(w) = address(Some(&weight.reshape((1, n))?), 1, n)? else { return Ok(None) };
+        let x = x.contiguous()?;
+        let delta = delta.map(Tensor::contiguous).transpose()?;
+        let rows = x.elem_count() / n;
+        let (n_i, eps) = (n as i32, eps);
+        // The tensor path scales the sum of squares by 1/n in f64, applied as an f32.
+        let inv_n = (1.0 / n as f64) as f32;
+        let config = LaunchConfig { grid_dim: (rows as u32, 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: 0 };
+        with_f32(&x, |device, x_in| {
+            let stream = device.cuda_stream();
+            // SAFETY: every element is written by the kernel below before it is read.
+            let mut norm = unsafe { device.alloc::<f32>(rows * n)? };
+            let sum = match &delta {
+                None => {
+                    let func = device.get_or_load_custom_func("rms_norm_f32", MODULE, OPS_DECODE)?;
+                    let mut launch = stream.launch_builder(&func);
+                    launch.arg(&x_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut norm);
+                    // SAFETY: the arguments match `rms_norm_f32`; `x_in` and `norm` hold
+                    // `rows × n` floats, one block per row, and `w` addresses `n` bf16 values
+                    // owned by `weight`.
+                    unsafe { launch.launch(config) }?;
+                    None
+                }
+                Some(delta) => {
+                    let found = with_f32(delta, |_, delta_in| {
+                        // SAFETY: every element is written by the kernel below before it is read.
+                        let mut sum = unsafe { device.alloc::<f32>(rows * n)? };
+                        let func = device.get_or_load_custom_func("add_rms_norm_f32", MODULE, OPS_DECODE)?;
+                        let mut launch = stream.launch_builder(&func);
+                        launch.arg(&x_in).arg(&delta_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut sum).arg(&mut norm);
+                        // SAFETY: the arguments match `add_rms_norm_f32`; `x_in`, `delta_in`,
+                        // `sum` and `norm` hold `rows × n` floats, one block per row, and `w`
+                        // addresses `n` bf16 values owned by `weight`.
+                        unsafe { launch.launch(config) }?;
+                        Ok(Some(sum))
+                    })?;
+                    let Some(sum) = found else { return Ok(None) };
+                    Some(sum)
+                }
+            };
+            let norm = wrap(norm, device, x.shape().clone());
+            let sum = match sum {
+                Some(sum) => wrap(sum, device, x.shape().clone()),
+                None => x.clone(),
+            };
+            Ok(Some((sum, norm)))
+        })
+    }
+
+    pub(super) fn linear_row(x: &Tensor, weight: &Tensor) -> Result<Option<Tensor>> {
+        let Device::Cuda(_) = x.device() else { return Ok(None) };
+        let (rows, in_dim) = weight.dims2()?;
+        if x.elem_count() != in_dim || !in_dim.is_multiple_of(4) || in_dim * 4 > SHARED_LIMIT {
+            return Ok(None);
+        }
+        let Some(w) = address(Some(weight), rows, in_dim)? else { return Ok(None) };
+        let x = x.contiguous()?;
+        let (in_i, rows_i) = (in_dim as i32, rows as i32);
+        with_f32(&x, |device, x_in| {
+            // SAFETY: every element is written by the kernel below before it is read.
+            let mut out = unsafe { device.alloc::<f32>(rows)? };
+            let func = device.get_or_load_custom_func("gemv_rows_bf16", MODULE, OPS_DECODE)?;
+            let stream = device.cuda_stream();
+            let mut launch = stream.launch_builder(&func);
+            launch.arg(&x_in).arg(&in_i).arg(&w).arg(&rows_i).arg(&mut out);
+            let config =
+                LaunchConfig { grid_dim: ((rows as u32).div_ceil(WARPS), 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: (in_dim * 4) as u32 };
+            // SAFETY: the arguments match `gemv_rows_bf16`; `x_in` holds `in_dim` floats, `w`
+            // addresses a `rows × in_dim` bf16 weight owned by `weight` (8-byte aligned, `in_dim`
+            // a multiple of 4, as `row_dot` needs), `out` holds `rows` floats and the shared
+            // memory fits.
+            unsafe { launch.launch(config) }?;
+            Ok(Some(wrap(out, device, (1, rows))))
+        })
+    }
+
+    pub(super) fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
+        let Device::Cuda(_) = logits.device() else { return Ok(None) };
+        let n = logits.elem_count();
+        let Ok(n_i) = i32::try_from(n) else { return Ok(None) };
+        let logits = logits.contiguous()?;
+        with_f32(&logits, |device, values| {
+            // SAFETY: the kernel writes the one element before it is read.
+            let mut out = unsafe { device.alloc::<i32>(1)? };
+            let func = device.get_or_load_custom_func("argmax_f32", MODULE, OPS_DECODE)?;
+            let stream = device.cuda_stream();
+            let mut launch = stream.launch_builder(&func);
+            launch.arg(&values).arg(&n_i).arg(&mut out);
+            let config = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
+            // SAFETY: the arguments match `argmax_f32`; `values` holds `n` floats, `out` one int,
+            // and the block has the 1024 threads its shared arrays are sized for.
+            unsafe { launch.launch(config) }?;
+            let picked = stream.clone_dtoh(&out)?;
+            Ok(Some(picked.first().and_then(|&index| usize::try_from(index).ok())))
+        })
+    }
+}
+
+#[cfg(all(test, feature = "cuda"))]
+mod tests {
+    use super::*;
+    use candle_core::{DType, Device, IndexOp};
+    use candle_nn::ops::rms_norm_slow;
+
+    fn gap(a: &Tensor, b: &Tensor) -> Result<f32> {
+        Ok((a - b)?.abs()?.max_all()?.to_scalar::<f32>()?)
+    }
+
+    /// The norm, with and without its residual add, agrees with the tensor path.
+    #[test]
+    fn the_fused_norm_matches_the_tensor_path() -> Result<()> {
+        // Built only with the `cuda` feature, which needs an NVIDIA GPU to run.
+        let device = Device::new_cuda(0)?;
+        let x = Tensor::randn(0f32, 1.0, (1, 3, 1280), &device)?;
+        let delta = Tensor::randn(0f32, 1.0, (1, 3, 1280), &device)?;
+        let weight = Tensor::randn(0f32, 1.0, 1280, &device)?.to_dtype(DType::BF16)?;
+        let weight_f32 = weight.to_dtype(DType::F32)?;
+
+        let (_, norm) = rms_norm(&x, None, &weight, 1e-6)?.expect("f32 rows on the GPU fit the kernel");
+        assert!(gap(&norm, &rms_norm_slow(&x, &weight_f32, 1e-6)?)? < 1e-4);
+
+        let (sum, norm) = rms_norm(&x, Some(&delta), &weight, 1e-6)?.expect("f32 rows on the GPU fit the kernel");
+        let reference = (&x + &delta)?;
+        assert!(gap(&sum, &reference)? == 0.0, "the residual add is exact");
+        assert!(gap(&norm, &rms_norm_slow(&reference, &weight_f32, 1e-6)?)? < 1e-4);
+        Ok(())
+    }
+
+    /// The vocabulary projection agrees with an f32 matmul and the pick finds the largest logit.
+    #[test]
+    fn the_head_and_the_pick_match_the_tensor_path() -> Result<()> {
+        let device = Device::new_cuda(0)?;
+        let x = Tensor::randn(0f32, 1.0, (1, 1280), &device)?;
+        let weight = (Tensor::randn(0f32, 1.0, (5000, 1280), &device)? * (1.0 / 1280f64.sqrt()))?.to_dtype(DType::BF16)?;
+        let logits = linear_row(&x, &weight)?.expect("an f32 row on the GPU fits the kernel");
+        let reference = x.matmul(&weight.to_dtype(DType::F32)?.t()?)?;
+        let scale = reference.abs()?.max_all()?.to_scalar::<f32>()?;
+        assert!(gap(&logits, &reference)? <= scale * 1e-4);
+
+        let row = logits.i(0)?;
+        let best = row.argmax(0)?.to_scalar::<u32>()? as usize;
+        assert_eq!(greedy(&row)?, Some(Some(best)));
+
+        // A tie goes to the first index, and non-finite values are passed over.
+        let tied = Tensor::new(&[f32::NAN, 1.0, 3.0, f32::INFINITY, 3.0, -2.0], &device)?;
+        assert_eq!(greedy(&tied)?, Some(Some(2)));
+        let none = Tensor::new(&[f32::NAN, f32::NEG_INFINITY], &device)?;
+        assert_eq!(greedy(&none)?, Some(None));
+        Ok(())
+    }
+}

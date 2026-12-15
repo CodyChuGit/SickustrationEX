@@ -12,7 +12,7 @@ fn main() {
 fn cuda() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
     let built = bindgen_cuda::Builder::default()
-        .kernel_paths(vec!["kernels/moe_decode.cu", "kernels/attn_decode.cu"])
+        .kernel_paths(vec!["kernels/moe_decode.cu", "kernels/attn_decode.cu", "kernels/ops_decode.cu"])
         .arg("-std=c++17")
         .arg("-O3")
         .build_ptx()

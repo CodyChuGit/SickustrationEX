@@ -145,7 +145,9 @@ impl DeepseekLanguageModel {
         // low-precision activations on a stable f32 accumulation path.
         let device = hs.device().clone();
         let (normed, normed_f32_for_logits) = crate::core::profile::stage("final.norm", &device, || {
-            Ok(if hs.dtype() == DType::F32 {
+            Ok(if let Some((_, normed_f32)) = crate::fused_ops::rms_norm(hs, None, &self.final_layernorm, self.cfg.rms_norm_eps)? {
+                (normed_f32.clone(), Some(normed_f32))
+            } else if hs.dtype() == DType::F32 {
                 let ln_w_f32 = if let Some(w) = &self.final_layernorm_f32 {
                     w.clone()
                 } else if self.final_layernorm.dtype() == DType::F32 {
@@ -179,6 +181,12 @@ impl DeepseekLanguageModel {
                 } else {
                     flat.to_dtype(DType::F32)?.contiguous()?
                 };
+                // One token at a time: our kernel reads the bf16 weight, half the bytes.
+                if b * s == 1
+                    && let Some(logits) = crate::fused_ops::linear_row(&flat_f32, w)?
+                {
+                    return Ok(logits);
+                }
                 let w_f32 = if let Some(w) = &self.lm_head_weight_f32 { w.clone() } else { w.to_dtype(DType::F32)? };
                 Ok(flat_f32.matmul(&w_f32.transpose(0, 1)?)?)
             } else {
