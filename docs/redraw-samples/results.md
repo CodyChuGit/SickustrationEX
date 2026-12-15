@@ -11,16 +11,19 @@ and the model card do.
 | `assets/app-icon/si/si-1024.png` | 1024×1024 | [si-logo.svg](si-logo.svg) | 3.6 s | 362 | 13.6 s | 26.7 | 21.5 GB |
 | `docs/images/art-still-life.png` | 1200×771 | [still-life.svg](still-life.svg) | 3.2 s | 1 780 | 220.2 s | 8.1 | 21.9 GB |
 | `docs/images/dusk-poster.png` | 600×800 | [dusk-poster.svg](dusk-poster.svg) | 3.6 s | 1 699 | 257.3 s | 6.6 | 22.1 GB |
+| `docs/images/art-neon-drive.png` | 720×900 | [neon-drive.svg](neon-drive.svg) | 4.2 s | 2 055 | 392.6 s | 5.2 | 21.0 GB |
+| `docs/redraw-samples/inputs/perspective-city.png` | 1600×1000 | [perspective-city.svg](perspective-city.svg) | 2.9 s | 2 784 | 464.7 s | 6.0 | 21.0 GB |
 
 "Load" is the weights loaded to the GPU (the file was already in the OS cache after the first run). "Generation" is the
 time from loading to the last token, including the image encoder. Peak VRAM is the card's whole memory use, sampled every
-0.5 s with `nvidia-smi` (202 MiB before each run).
+0.5 s with `nvidia-smi` (202 MiB before each of the first three runs, 224 MiB before the neon drive and the city).
 
 ## Machine
 
 - GPU: NVIDIA GeForce RTX 5090, 32 GB (compute capability 12.0, `CUDA_COMPUTE_CAP=120`)
 - Driver 621.24; CUDA toolkit 13.4 (V13.4.92); MSVC 2022 Build Tools; Windows 10 Pro
-- Source: `main` at `c930fc7`, plus the attention fix and the padded test picture on this branch
+- Source: `main` at `c930fc7`, plus the attention fix and the padded test picture on this branch (first three rows);
+  `main` at `f051d39` (neon drive and city)
 
 ## Problems found
 

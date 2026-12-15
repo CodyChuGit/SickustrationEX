@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b032b"/>
+      <stop offset=".19" stop-color="#2b087b"/>
+      <stop offset=".39" stop-color="#7b0bc5"/>
+      <stop offset=".65" stop-color="#c51bdd"/>
+      <stop offset="1" stop-color="#ff4b9b"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe65b"/>
+      <stop offset=".28" stop-color="#ffb34f"/>
+      <stop offset=".65" stop-color="#ff6b70"/>
+      <stop offset="1" stop-color="#ff4b9b"/>
+    </linearGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b0754"/>
+      <stop offset=".3" stop-color="#21032f"/>
+      <stop offset="1" stop-color="#08001e"/>
+    </linearGradient>
+    <linearGradient id="textureFade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <filter id="letterGlow" x="-15%" y="-35%" width="130%" height="170%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <filter id="softGlow" x="-10%" y="-20%" width="120%" height="140%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+    <clipPath id="sunClip">
+      <circle cx="512" cy="512" r="192"/>
+    </clipPath>
+    <clipPath id="groundClip">
+      <path d="M103 590H921V1024H103Z"/>
+    </clipPath>
+    <pattern id="stars" width="245" height="219" patternUnits="userSpaceOnUse" x="103" y="0">
+      <circle cx="223" cy="24" r="2" fill="#e8e5ff"/>
+      <circle cx="237" cy="14" r="1" fill="#b9b4e8"/>
+      <circle cx="222" cy="27" r="1" fill="#b9b4e8"/>
+      <circle cx="317" cy="13" r="1" fill="#d9d5f5"/>
+      <circle cx="469" cy="18" r="2" fill="#e8e5ff"/>
+      <circle cx="461" cy="31" r="1" fill="#b9b4e8"/>
+      <circle cx="570" cy="57" r="1" fill="#e8e5ff"/>
+      <circle cx="660" cy="82" r="2" fill="#b9b4e8"/>
+      <circle cx="751" cy="74" r="2" fill="#e8e5ff"/>
+      <circle cx="812" cy="24" r="2" fill="#e8e5ff"/>
+      <circle cx="179" cy="131" r="2" fill="#e8e5ff"/>
+      <circle cx="264" cy="97" r="1" fill="#b9b4e8"/>
+      <circle cx="364" cy="93" r="1" fill="#b9b4e8"/>
+      <circle cx="472" cy="109" r="1" fill="#b9b4e8"/>
+      <circle cx="118" cy="183" r="2" fill="#b9b4e8"/>
+      <circle cx="817" cy="150" r="2" fill="#b9b4e8"/>
+      <circle cx="841" cy="182" r="2" fill="#b9b4e8"/>
+      <circle cx="172" cy="210" r="2" fill="#e8e5ff"/>
+      <circle cx="179" cy="223" r="1" fill="#b9b4e8"/>
+      <circle cx="394" cy="262" r="2" fill="#e8e5ff"/>
+      <circle cx="474" cy="216" r="2" fill="#b9b4e8"/>
+      <circle cx="617" cy="251" r="2" fill="#e8e5ff"/>
+      <circle cx="702" cy="269" r="2" fill="#e8e5ff"/>
+      <circle cx="897" cy="251" r="2" fill="#e8e5ff"/>
+      <circle cx="185" cy="308" r="2" fill="#b9b4e8"/>
+      <circle cx="320" cy="313" r="2" fill="#b9b4e8"/>
+      <circle cx="604" cy="289" r="1" fill="#b9b4e8"/>
+      <circle cx="703" cy="357" r="1" fill="#b9b4e8"/>
+      <circle cx="840" cy="311" r="1" fill="#b9b4e8"/>
+      <circle cx="891" cy="306" r="1" fill="#b9b4e8"/>
+      <circle cx="899" cy="366" r="2" fill="#e8e5ff"/>
+      <circle cx="912" cy="378" r="2" fill="#e8e5ff"/>
+      <circle cx="142" cy="365" r="1" fill="#b9b4e8"/>
+      <circle cx="191" cy="376" r="1" fill="#b9b4e8"/>
+    </pattern>
+  </defs>
+
+  <g id="background">
+    <path fill="url(#sky)" d="M103 0H921V1024H103Z"/>
+    <path fill="url(#stars)" d="M103 0H921V590H103Z"/>
+  </g>
+
+  <g id="sun">
+    <circle cx="512" cy="512" r="192" fill="url(#sun)"/>
+    <g clip-path="url(#sunClip)" fill="#c52bd0">
+      <path d="M320 433H704V439H320Z"/>
+      <path d="M320 455H704V461H320Z"/>
+      <path d="M320 477H704V481H320Z"/>
+      <path d="M320 499H704V507H320Z"/>
+      <path d="M320 521H704V537H320Z"/>
+      <path d="M320 553H704V575H320Z"/>
+      <path d="M320 590H704V600H320Z"/>
+    </g>
+  </g>
+
+  <g id="mountain-silhouettes" fill="#3b0b58">
+    <path d="M103 524 171 479 232 520 292 449 353 509 390 487 428 590H103Z"/>
+    <path d="M596 590 633 501 679 532 747 433 808 501 861 471 921 516V590Z"/>
+  </g>
+
+  <g id="text" font-size="18">
+    <g fill="#ffb5f5" opacity=".65" filter="url(#letterGlow)">
+      <text x="191" y="195" font-family="Arial, Helvetica, sans-serif" font-size="86" font-weight="700" letter-spacing="9" data-ocr="NEON DRIVE">NEON DRIVE</text>
+      <text x="261" y="237" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" letter-spacing="6" data-ocr="VECTOR · PURE RUST · 60 FPS">VECTOR · PURE RUST · 60 FPS</text>
+    </g>
+    <text x="191" y="195" fill="#fff9ff" font-family="Arial, Helvetica, sans-serif" font-size="86" font-weight="700" letter-spacing="9" data-ocr="NEON DRIVE">NEON DRIVE</text>
+    <text x="261" y="237" fill="#8eeaff" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" letter-spacing="6" data-ocr="VECTOR · PURE RUST · 60 FPS">VECTOR · PURE RUST · 60 FPS</text>
+  </g>
+
+  <g id="ground">
+    <path d="M103 590H921V1024H103Z" fill="url(#ground)"/>
+    <g clip-path="url(#groundClip)" fill="none" stroke="#ff3c9e" stroke-width="2">
+      <path d="M103 592H921M103 596H921M103 600H921M103 609H921M103 622H921M103 639H921M103 660H921M103 688H921M103 719H921M103 754H921M103 790H921M103 831H921M103 876H921M103 926H921M103 978H921"/>
+      <path d="M512 590 103 1024M512 590 224 1024M512 590 368 1024M512 590V1024M512 590 656 1024M512 590 800 1024M512 590 921 998M512 590 921 926M512 590 921 876M512 590 921 831M512 590 921 790M512 590 921 754M512 590 921 719M512 590 921 688M512 590 921 660M512 590 921 639M512 590 103 958M512 590 103 926M512 590 103 876M512 590 103 831M512 590 103 790M512 590 103 754M512 590 103 719M512 590 103 688M512 590 103 660M512 590 103 639M512 590 103 622M512 590 103 609"/>
+    </g>
+    <path d="M103 590H921" fill="none" stroke="#ff4caa" stroke-width="2"/>
+  </g>
+
+  <g id="foreground" font-size="18">
+    <text x="512" y="986" text-anchor="middle" fill="#ffb5e5" font-family="Arial, Helvetica, sans-serif" font-size="15" letter-spacing="3" data-ocr="made with VectorCraft">made with VectorCraft</text>
+  </g>
+</svg>
