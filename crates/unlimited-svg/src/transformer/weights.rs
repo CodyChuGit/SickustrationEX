@@ -110,6 +110,8 @@ pub struct MoeWeights {
     pub experts: Vec<DenseMlpWeights>,
     pub shared_experts: Option<DenseMlpWeights>,
     pub aux_bias: Option<Tensor>,
+    /// Our CUDA kernels' view of these weights, for one-token decode steps.
+    pub fused: crate::fused_moe::FusedMoe,
 }
 
 impl MoeWeights {
@@ -150,7 +152,7 @@ impl MoeWeights {
             None
         };
 
-        Ok(Self { gate_weight, experts, shared_experts, aux_bias })
+        Ok(Self { gate_weight, experts, shared_experts, aux_bias, fused: Default::default() })
     }
 }
 

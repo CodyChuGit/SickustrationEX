@@ -726,97 +726,11 @@ fn run_moe(layer_idx: usize, hidden_states: &Tensor, weights: &MoeWeights, cfg: 
     let (batch, seq_len, hidden) = hidden_states.shape().dims3()?;
     let token_count = batch * seq_len;
     let topk = num_experts_per_tok;
-    let assignment_count = token_count * topk;
 
-    let device = hidden_states.device();
-    let low_precision = matches!(hidden_states.dtype(), DType::F16 | DType::BF16);
-    let tokens = hidden_states.reshape((token_count, hidden))?.contiguous()?;
-
-    let tokens_f32 = tokens.to_dtype(DType::F32)?;
-    let gate_weight = weights.gate_weight.to_dtype(DType::F32)?.contiguous()?;
-    let mut logits = tokens_f32.matmul(&transpose(&gate_weight, 0, 1)?)?;
-    if let Some(bias) = &weights.aux_bias {
-        let bias = bias.to_dtype(DType::F32)?.reshape((1, n_routed))?;
-        logits = logits.broadcast_add(&bias)?;
-    }
-    // Keep gating in f32 for determinism across low-precision backends.
-    let scores = match scoring {
-        "softmax" => softmax(&logits, D::Minus1)?,
-        "sigmoid" => sigmoid(&logits)?,
-        _ => bail!("unsupported MoE scoring method"),
-    };
-    let scores = scores.to_dtype(DType::F32)?;
-    let scores = scores.contiguous()?;
-    let (sorted_scores, sorted_indices) = scores.sort_last_dim(false)?;
-    let sorted_scores = sorted_scores.contiguous()?;
-    let sorted_indices = sorted_indices.contiguous()?;
-    let mut topk_weights = sorted_scores.narrow(D::Minus1, 0, topk)?;
-    let topk_indices = sorted_indices.narrow(D::Minus1, 0, topk)?.to_dtype(DType::I64)?.contiguous()?;
-
-    if topk > 1 && cfg.norm_topk_prob {
-        let denom = topk_weights.sum_keepdim(D::Minus1)?;
-        let eps = Tensor::full(1e-20f32, denom.shape(), denom.device())?;
-        topk_weights = topk_weights.broadcast_div(&denom.add(&eps)?)?;
-    }
-    if cfg.routed_scaling_factor != 1.0 {
-        let scale = Tensor::full(cfg.routed_scaling_factor, topk_weights.shape(), topk_weights.device())?;
-        topk_weights = topk_weights.mul(&scale)?;
-    }
-    let topk_weights = topk_weights.contiguous()?;
-    let topk_indices = topk_indices.contiguous()?;
-
-    let flat_topk_ids = topk_indices.reshape((assignment_count,))?.contiguous()?;
-    let flat_ids = flat_topk_ids.to_vec1::<i64>()?;
-    let mut idxs_vec: Vec<u32> = (0..assignment_count as u32).collect();
-    idxs_vec.sort_by_key(|&pos| flat_ids[pos as usize]);
-
-    let idxs = Tensor::from_vec(idxs_vec.clone(), (assignment_count,), device)?.contiguous()?;
-    let mut token_pos_vec: Vec<u32> = Vec::with_capacity(assignment_count);
-    for &pos in idxs_vec.iter() {
-        token_pos_vec.push((pos as usize / topk) as u32);
-    }
-    let token_pos = Tensor::from_vec(token_pos_vec, (assignment_count,), device)?.contiguous()?;
-    let sorted_tokens = tokens.index_select(&token_pos, 0)?.contiguous()?;
-
-    let mut tokens_per_expert = vec![0usize; n_routed];
-    for &expert_id in flat_ids.iter() {
-        let expert_id = expert_id as usize;
-        ensure!(expert_id < n_routed, "expert id {expert_id} out of range 0..{n_routed}");
-        tokens_per_expert[expert_id] += 1;
-    }
-
-    let mut outputs: Vec<Tensor> = Vec::new();
-    let mut start_idx = 0usize;
-    for (expert_idx, &num_tokens) in tokens_per_expert.iter().enumerate() {
-        let end_idx = start_idx + num_tokens;
-        ensure!(end_idx <= assignment_count, "moe routing slice overflow");
-        if num_tokens != 0 {
-            let tokens_for_expert = sorted_tokens.narrow(0, start_idx, num_tokens)?;
-            let expert_out = if low_precision {
-                run_dense_mlp_f32_keep(&tokens_for_expert.to_dtype(DType::F32)?, &weights.experts[expert_idx], cfg)?
-            } else {
-                run_dense_mlp(layer_idx, &tokens_for_expert, &weights.experts[expert_idx], cfg)?.hidden_states
-            };
-            outputs.push(expert_out.to_dtype(DType::F32)?);
-        }
-        start_idx = end_idx;
-    }
-    ensure!(start_idx == assignment_count, "moe routing consumed {start_idx} assignments but expected {assignment_count}");
-
-    let outs =
-        if outputs.is_empty() { Tensor::zeros((assignment_count, hidden), DType::F32, device)? } else { Tensor::cat(&outputs, 0)? }.contiguous()?;
-
-    let new_x = {
-        let new_x = Tensor::zeros((assignment_count, hidden), DType::F32, device)?;
-        let idx_matrix = idxs.reshape((assignment_count, 1))?.expand((assignment_count, hidden))?.contiguous()?;
-        new_x.scatter_set(&idx_matrix, &outs, 0)?;
-        new_x
-    };
-
-    let combined = {
-        let x = new_x.reshape((token_count, topk, hidden))?;
-        let w = topk_weights.to_dtype(DType::F32)?;
-        x.broadcast_mul(&w.unsqueeze(D::Minus1)?)?.sum(1)?.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?
+    let fused = if token_count == 1 { crate::fused_moe::routed_experts(hidden_states, weights, cfg)? } else { None };
+    let combined = match fused {
+        Some(routed) => routed.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?,
+        None => routed_experts_tensor_path(layer_idx, hidden_states, weights, cfg, (n_routed, topk))?,
     };
 
     let mut combined = combined;
@@ -936,4 +850,110 @@ pub fn build_attention_bias(
     }
 
     Ok(bias)
+}
+
+/// The routed experts as tensor operations: any batch, any backend.
+pub(crate) fn routed_experts_tensor_path(
+    layer_idx: usize,
+    hidden_states: &Tensor,
+    weights: &MoeWeights,
+    cfg: &DeepseekV2Config,
+    (n_routed, topk): (usize, usize),
+) -> Result<Tensor> {
+    let scoring = cfg.scoring_func.as_deref().unwrap_or("softmax");
+    let (batch, seq_len, hidden) = hidden_states.shape().dims3()?;
+    let token_count = batch * seq_len;
+    let assignment_count = token_count * topk;
+    let device = hidden_states.device();
+    let low_precision = matches!(hidden_states.dtype(), DType::F16 | DType::BF16);
+    let tokens = hidden_states.reshape((token_count, hidden))?.contiguous()?;
+
+    let tokens_f32 = tokens.to_dtype(DType::F32)?;
+    let gate_weight = weights.gate_weight.to_dtype(DType::F32)?.contiguous()?;
+    let mut logits = tokens_f32.matmul(&transpose(&gate_weight, 0, 1)?)?;
+    if let Some(bias) = &weights.aux_bias {
+        let bias = bias.to_dtype(DType::F32)?.reshape((1, n_routed))?;
+        logits = logits.broadcast_add(&bias)?;
+    }
+    // Keep gating in f32 for determinism across low-precision backends.
+    let scores = match scoring {
+        "softmax" => softmax(&logits, D::Minus1)?,
+        "sigmoid" => sigmoid(&logits)?,
+        _ => bail!("unsupported MoE scoring method"),
+    };
+    let scores = scores.to_dtype(DType::F32)?;
+    let scores = scores.contiguous()?;
+    let (sorted_scores, sorted_indices) = scores.sort_last_dim(false)?;
+    let sorted_scores = sorted_scores.contiguous()?;
+    let sorted_indices = sorted_indices.contiguous()?;
+    let mut topk_weights = sorted_scores.narrow(D::Minus1, 0, topk)?;
+    let topk_indices = sorted_indices.narrow(D::Minus1, 0, topk)?.to_dtype(DType::I64)?.contiguous()?;
+
+    if topk > 1 && cfg.norm_topk_prob {
+        let denom = topk_weights.sum_keepdim(D::Minus1)?;
+        let eps = Tensor::full(1e-20f32, denom.shape(), denom.device())?;
+        topk_weights = topk_weights.broadcast_div(&denom.add(&eps)?)?;
+    }
+    if cfg.routed_scaling_factor != 1.0 {
+        let scale = Tensor::full(cfg.routed_scaling_factor, topk_weights.shape(), topk_weights.device())?;
+        topk_weights = topk_weights.mul(&scale)?;
+    }
+    let topk_weights = topk_weights.contiguous()?;
+    let topk_indices = topk_indices.contiguous()?;
+
+    let flat_topk_ids = topk_indices.reshape((assignment_count,))?.contiguous()?;
+    let flat_ids = flat_topk_ids.to_vec1::<i64>()?;
+    let mut idxs_vec: Vec<u32> = (0..assignment_count as u32).collect();
+    idxs_vec.sort_by_key(|&pos| flat_ids[pos as usize]);
+
+    let idxs = Tensor::from_vec(idxs_vec.clone(), (assignment_count,), device)?.contiguous()?;
+    let mut token_pos_vec: Vec<u32> = Vec::with_capacity(assignment_count);
+    for &pos in idxs_vec.iter() {
+        token_pos_vec.push((pos as usize / topk) as u32);
+    }
+    let token_pos = Tensor::from_vec(token_pos_vec, (assignment_count,), device)?.contiguous()?;
+    let sorted_tokens = tokens.index_select(&token_pos, 0)?.contiguous()?;
+
+    let mut tokens_per_expert = vec![0usize; n_routed];
+    for &expert_id in flat_ids.iter() {
+        let expert_id = expert_id as usize;
+        ensure!(expert_id < n_routed, "expert id {expert_id} out of range 0..{n_routed}");
+        tokens_per_expert[expert_id] += 1;
+    }
+
+    let mut outputs: Vec<Tensor> = Vec::new();
+    let mut start_idx = 0usize;
+    for (expert_idx, &num_tokens) in tokens_per_expert.iter().enumerate() {
+        let end_idx = start_idx + num_tokens;
+        ensure!(end_idx <= assignment_count, "moe routing slice overflow");
+        if num_tokens != 0 {
+            let tokens_for_expert = sorted_tokens.narrow(0, start_idx, num_tokens)?;
+            let expert_out = if low_precision {
+                run_dense_mlp_f32_keep(&tokens_for_expert.to_dtype(DType::F32)?, &weights.experts[expert_idx], cfg)?
+            } else {
+                run_dense_mlp(layer_idx, &tokens_for_expert, &weights.experts[expert_idx], cfg)?.hidden_states
+            };
+            outputs.push(expert_out.to_dtype(DType::F32)?);
+        }
+        start_idx = end_idx;
+    }
+    ensure!(start_idx == assignment_count, "moe routing consumed {start_idx} assignments but expected {assignment_count}");
+
+    let outs =
+        if outputs.is_empty() { Tensor::zeros((assignment_count, hidden), DType::F32, device)? } else { Tensor::cat(&outputs, 0)? }.contiguous()?;
+
+    let new_x = {
+        let new_x = Tensor::zeros((assignment_count, hidden), DType::F32, device)?;
+        let idx_matrix = idxs.reshape((assignment_count, 1))?.expand((assignment_count, hidden))?.contiguous()?;
+        new_x.scatter_set(&idx_matrix, &outs, 0)?;
+        new_x
+    };
+
+    let combined = {
+        let x = new_x.reshape((token_count, topk, hidden))?;
+        let w = topk_weights.to_dtype(DType::F32)?;
+        x.broadcast_mul(&w.unsqueeze(D::Minus1)?)?.sum(1)?.to_dtype(hidden_states.dtype())?.reshape((batch, seq_len, hidden))?
+    };
+
+    Ok(combined)
 }
