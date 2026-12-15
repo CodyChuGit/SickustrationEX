@@ -143,31 +143,34 @@ impl DeepseekLanguageModel {
 
         // Final RMSNorm + logits are sensitive for greedy argmax; keep
         // low-precision activations on a stable f32 accumulation path.
-        let (normed, normed_f32_for_logits) = if hs.dtype() == DType::F32 {
-            let ln_w_f32 = if let Some(w) = &self.final_layernorm_f32 {
-                w.clone()
-            } else if self.final_layernorm.dtype() == DType::F32 {
-                self.final_layernorm.contiguous()?
+        let device = hs.device().clone();
+        let (normed, normed_f32_for_logits) = crate::core::profile::stage("final.norm", &device, || {
+            Ok(if hs.dtype() == DType::F32 {
+                let ln_w_f32 = if let Some(w) = &self.final_layernorm_f32 {
+                    w.clone()
+                } else if self.final_layernorm.dtype() == DType::F32 {
+                    self.final_layernorm.contiguous()?
+                } else {
+                    self.final_layernorm.to_dtype(DType::F32)?.contiguous()?
+                };
+                let normed_f32 = rms_norm_slow(hs, &ln_w_f32, self.cfg.rms_norm_eps)?;
+                (normed_f32.clone(), Some(normed_f32))
+            } else if matches!(hs.dtype(), DType::F16 | DType::BF16) {
+                let hs_f32 = hs.to_dtype(DType::F32)?;
+                let ln_w_f32 =
+                    if let Some(w) = &self.final_layernorm_f32 { w.clone() } else { self.final_layernorm.to_dtype(DType::F32)?.contiguous()? };
+                let normed_f32 = rms_norm_slow(&hs_f32, &ln_w_f32, self.cfg.rms_norm_eps)?;
+                (normed_f32.to_dtype(hs.dtype())?, Some(normed_f32))
             } else {
-                self.final_layernorm.to_dtype(DType::F32)?.contiguous()?
-            };
-            let normed_f32 = rms_norm_slow(hs, &ln_w_f32, self.cfg.rms_norm_eps)?;
-            (normed_f32.clone(), Some(normed_f32))
-        } else if matches!(hs.dtype(), DType::F16 | DType::BF16) {
-            let hs_f32 = hs.to_dtype(DType::F32)?;
-            let ln_w_f32 =
-                if let Some(w) = &self.final_layernorm_f32 { w.clone() } else { self.final_layernorm.to_dtype(DType::F32)?.contiguous()? };
-            let normed_f32 = rms_norm_slow(&hs_f32, &ln_w_f32, self.cfg.rms_norm_eps)?;
-            (normed_f32.to_dtype(hs.dtype())?, Some(normed_f32))
-        } else {
-            let normed = rms_norm(hs, &self.final_layernorm, self.cfg.rms_norm_eps)?;
-            (normed, None)
-        };
+                let normed = rms_norm(hs, &self.final_layernorm, self.cfg.rms_norm_eps)?;
+                (normed, None)
+            })
+        })?;
 
         let pre_logits = normed.clone();
         ensure!(h == self.lm_in_dim, "lm_head expects hidden {}, got {}", self.lm_in_dim, h);
         let flat = normed.reshape((b * s, h))?.contiguous()?;
-        let logits = {
+        let logits = crate::core::profile::stage("final.lm_head", &device, || {
             let w = self.lm_head_weight.as_ref().context("lm_head float weight missing")?;
             let use_f32_logits = normed_f32_for_logits.is_some() || matches!(hs.dtype(), DType::F16 | DType::BF16) || hs.dtype() != w.dtype();
             if use_f32_logits {
@@ -177,11 +180,11 @@ impl DeepseekLanguageModel {
                     flat.to_dtype(DType::F32)?.contiguous()?
                 };
                 let w_f32 = if let Some(w) = &self.lm_head_weight_f32 { w.clone() } else { w.to_dtype(DType::F32)? };
-                flat_f32.matmul(&w_f32.transpose(0, 1)?)?
+                Ok(flat_f32.matmul(&w_f32.transpose(0, 1)?)?)
             } else {
-                flat.matmul(&w.transpose(0, 1)?)?
+                Ok(flat.matmul(&w.transpose(0, 1)?)?)
             }
-        };
+        })?;
         let logits = logits.reshape((b, s, self.lm_out_dim))?;
 
         Ok(LanguageModelOutput { hidden_states: normed, pre_logits, logits, aux_loss: decoder_out.aux_loss })

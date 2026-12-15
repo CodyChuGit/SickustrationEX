@@ -60,7 +60,9 @@ impl TransformerDecoder {
         let bias_dtype = if matches!(dtype, DType::F16 | DType::BF16) { DType::F32 } else { dtype };
         let k_len = past_len + q_len;
 
-        let attn_bias = build_attention_bias(attention_mask, batch, q_len, k_len, past_len, bias_dtype, device)?;
+        let attn_bias = crate::core::profile::stage("decoder.bias", device, || {
+            build_attention_bias(attention_mask, batch, q_len, k_len, past_len, bias_dtype, device)
+        })?;
 
         let total_layers = self.weights.layers.len();
         let layer_start = 0;

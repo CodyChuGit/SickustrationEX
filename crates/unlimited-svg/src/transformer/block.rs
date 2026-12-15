@@ -94,9 +94,11 @@ impl<'a> TransformerBlock<'a> {
         use_cache: bool,
     ) -> Result<BlockOutput> {
         let residual = hidden_states;
-        let normed = rms_norm_stable(residual, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)?;
-
         let device = hidden_states.device();
+        let normed = profile::stage("layer.norms+residuals", device, || {
+            rms_norm_stable(residual, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)
+        })?;
+
         let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
             attention_forward(
                 &normed,
@@ -106,10 +108,12 @@ impl<'a> TransformerBlock<'a> {
             )
             .context("attention forward failed")
         })?;
-        let hidden_states = add_stable(residual, &attn_out).context("residual add (attention)")?;
-
+        let (hidden_states, normed) = profile::stage("layer.norms+residuals", device, || {
+            let hidden_states = add_stable(residual, &attn_out).context("residual add (attention)")?;
+            let normed = rms_norm_stable(&hidden_states, &self.weights.post_attention_layernorm.weight, self.cfg.rms_norm_eps)?;
+            Ok((hidden_states, normed))
+        })?;
         let residual = &hidden_states;
-        let normed = rms_norm_stable(residual, &self.weights.post_attention_layernorm.weight, self.cfg.rms_norm_eps)?;
         let (mlp_hidden, aux_loss) = if is_low_precision(residual) {
             match &self.weights.mlp {
                 MlpWeights::Dense(dense) => {
@@ -124,7 +128,7 @@ impl<'a> TransformerBlock<'a> {
             (hidden_states, aux_loss)
         };
 
-        let output = add_stable(residual, &mlp_hidden).context("residual add (mlp)")?;
+        let output = profile::stage("layer.norms+residuals", device, || add_stable(residual, &mlp_hidden).context("residual add (mlp)"))?;
         let present = if use_cache { present_cache } else { None };
         Ok(BlockOutput { hidden_states: output, present_key_value: present, aux_loss })
     }
@@ -749,9 +753,11 @@ fn run_moe(layer_idx: usize, hidden_states: &Tensor, weights: &MoeWeights, cfg: 
 
     let mut combined = combined;
     if let Some(shared) = &weights.shared_experts {
-        let shared_out = run_dense_mlp_f32_keep(&hidden_states.to_dtype(DType::F32)?, shared, cfg)?.to_dtype(hidden_states.dtype())?;
-        let shared_out = shared_out.to_device(hidden_states.device())?;
-        combined = add_stable(&combined, &shared_out)?;
+        combined = profile::stage("moe.shared (inside moe)", hidden_states.device(), || {
+            let shared_out = run_dense_mlp_f32_keep(&hidden_states.to_dtype(DType::F32)?, shared, cfg)?.to_dtype(hidden_states.dtype())?;
+            let shared_out = shared_out.to_device(hidden_states.device())?;
+            add_stable(&combined, &shared_out)
+        })?;
     }
 
     Ok(MlpForwardOutput { hidden_states: combined, aux_loss: None })
