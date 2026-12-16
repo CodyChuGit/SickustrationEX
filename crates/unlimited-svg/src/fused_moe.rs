@@ -54,6 +54,7 @@ pub fn experts(x: &Tensor, moe: &MoeWeights, cfg: &DeepseekV2Config) -> Result<O
 #[allow(unsafe_code)]
 pub(crate) mod cuda {
     use super::{DeepseekV2Config, MoeWeights, Result, Tensor};
+    use crate::core::profile;
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, DevicePtr, LaunchConfig, PushKernelArg};
     use candle_core::{CudaStorage, DType, Device, Storage, op::BackpropOp};
 
@@ -190,10 +191,13 @@ pub(crate) mod cuda {
         let mut launch = stream.launch_builder(&route);
         launch.arg(&x_in).arg(&table.gate).arg(&experts_i).arg(&hidden_i).arg(&topk_i).arg(&norm_topk).arg(&scale).arg(&mut idx).arg(&mut weight);
         let config = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (1024, 1, 1), shared_mem_bytes: ((hidden + experts) * 4) as u32 };
-        // SAFETY: the arguments match `moe_route`'s parameters in order and type; `x_in` holds
-        // `hidden` floats, `table.gate` addresses an `experts × hidden` bf16 weight that lives as
-        // long as `moe`, `idx` and `weight` hold `topk` elements, and the shared memory fits.
-        unsafe { launch.launch(config) }?;
+        profile::stage("kernel.moe_route", x.device(), || {
+            // SAFETY: the arguments match `moe_route`'s parameters in order and type; `x_in` holds
+            // `hidden` floats, `table.gate` addresses an `experts × hidden` bf16 weight that lives as
+            // long as `moe`, `idx` and `weight` hold `topk` elements, and the shared memory fits.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let gate_up = device.get_or_load_custom_func("moe_gate_up", MODULE, MOE_DECODE)?;
         let mut launch = stream.launch_builder(&gate_up);
@@ -205,12 +209,15 @@ pub(crate) mod cuda {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: (hidden * 4) as u32,
         };
-        // SAFETY: arguments match `moe_gate_up`; `table.experts` holds `3 × experts` addresses of
-        // `inter × hidden` / `hidden × inter` bf16 weights owned by `moe`, `idx` holds expert ids
-        // below `experts` written by `moe_route`, the shared addresses are `shared_inter × hidden`
-        // bf16 weights owned by `moe` (only read when `shared_inter` > 0), and `h` holds
-        // `topk × inter + shared_inter` floats.
-        unsafe { launch.launch(config) }?;
+        profile::stage("kernel.moe_gate_up", x.device(), || {
+            // SAFETY: arguments match `moe_gate_up`; `table.experts` holds `3 × experts` addresses of
+            // `inter × hidden` / `hidden × inter` bf16 weights owned by `moe`, `idx` holds expert ids
+            // below `experts` written by `moe_route`, the shared addresses are `shared_inter × hidden`
+            // bf16 weights owned by `moe` (only read when `shared_inter` > 0), and `h` holds
+            // `topk × inter + shared_inter` floats.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let down = device.get_or_load_custom_func("moe_down", MODULE, MOE_DECODE)?;
         let mut launch = stream.launch_builder(&down);
@@ -221,10 +228,13 @@ pub(crate) mod cuda {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: ((topk * inter + shared_inter) * 4) as u32,
         };
-        // SAFETY: arguments match `moe_down`; buffers as above, `shared_down` addresses a
-        // `hidden × shared_inter` bf16 weight owned by `moe` (only read when `shared_inter` > 0),
-        // and `out` holds `hidden` floats.
-        unsafe { launch.launch(config) }?;
+        profile::stage("kernel.moe_down", x.device(), || {
+            // SAFETY: arguments match `moe_down`; buffers as above, `shared_down` addresses a
+            // `hidden × shared_inter` bf16 weight owned by `moe` (only read when `shared_inter` > 0),
+            // and `out` holds `hidden` floats.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let out = CudaStorage::wrap_cuda_slice(out, device.clone());
         Ok(Some(Tensor::from_storage(Storage::Cuda(out), x.shape().clone(), BackpropOp::none(), false)))

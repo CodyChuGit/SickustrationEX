@@ -43,6 +43,11 @@ pub fn stage<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Resu
     Ok(out)
 }
 
+/// Times an empty stage, so the report shows what waiting for the GPU costs every stage on its own.
+pub fn floor(device: &Device) -> Result<()> {
+    stage("profile.floor (empty stage)", device, || Ok(()))
+}
+
 /// The stage totals so far, slowest first, one line each; empty when profiling is off.
 /// Reading them starts the next count from zero.
 pub fn take_report() -> String {

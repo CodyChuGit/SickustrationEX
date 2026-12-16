@@ -1103,6 +1103,7 @@ impl DeepseekOcrModel {
             })?;
             let next_logits =
                 decode.logits.get(0).context("decode logits missing batch dimension")?.get(0).context("decode logits missing timestep")?;
+            crate::core::profile::floor(&device)?;
             current =
                 crate::core::profile::stage("decode.pick_token", &device, || select_token_id(&next_logits, &options, &context_tokens, &mut rng))?;
 
