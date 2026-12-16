@@ -72,14 +72,15 @@ pub(crate) mod cuda {
     /// `CACHE_SLOTS` in the kernel.
     const THREADS: u32 = 256;
     const HEAD_DIM: usize = 128;
-    const CHUNK: usize = 64;
+    const CHUNK: usize = 32;
     const MAX_EXPERTS: usize = 256;
     const MAX_TOPK: usize = 16;
     const PLAN_SLOTS: usize = 16;
     const CACHE_SLOTS: usize = 3;
     /// The kernel's phases in each layer, in order, as the profile names them; each includes
     /// the wait at the barrier that ends it.
-    const PHASES: [&str; 6] = ["step.norm+qkv", "step.attention", "step.merge", "step.out_proj", "step.norm+route+gate_up", "step.down"];
+    const PHASES: [&str; 7] =
+        ["step.norm+qkv", "step.attention", "step.merge", "step.out_proj", "step.norm+router+shared_gate_up", "step.route+gate_up", "step.down"];
     /// Matches `PARTS`: the output and down projections are split in this many parts.
     const PARTS: usize = 2;
     /// Floats of the attention work area: query, key, CHUNK scores, two partial mixes, two stats.
@@ -104,6 +105,7 @@ pub(crate) mod cuda {
         attn_out: u64,
         h: u64,
         mlp_out: u64,
+        router_logits: u64,
         cos: u64,
         sin: u64,
         barrier: u64,
@@ -126,7 +128,7 @@ pub(crate) mod cuda {
     }
 
     // SAFETY: `StepArgs` is `repr(C)`, made only of integers and floats, and laid out as the
-    // kernel's `StepArgs` (fifteen 64-bit values, eleven 32-bit integers, four floats).
+    // kernel's `StepArgs` (sixteen 64-bit values, eleven 32-bit integers, four floats).
     unsafe impl DeviceRepr for StepArgs {}
 
     pub(super) struct Plan {
@@ -252,7 +254,7 @@ pub(crate) mod cuda {
                         return Ok(None);
                     }
                     experts = count;
-                    let Some(router) = address(Some(&moe.gate_weight), count, hidden)? else { return Ok(None) };
+                    let Some(router) = address(Some(&moe.gate_weight), count, hidden)?.filter(|at| at.is_multiple_of(16)) else { return Ok(None) };
                     let mut table = Vec::with_capacity(count * 3);
                     for pick in 0..3 {
                         for expert in &moe.experts {
@@ -399,7 +401,7 @@ pub(crate) mod cuda {
         let width = plan.heads * HEAD_DIM;
         let chunks = (past + 1).div_ceil(CHUNK);
         // SAFETY: the kernel writes every element of these buffers before it reads it.
-        let (resid, out, qkv, partial, mixed, attn_out, h, mlp_out) = unsafe {
+        let (resid, out, qkv, partial, mixed, attn_out, h, mlp_out, router_logits) = unsafe {
             (
                 device.alloc::<f32>(2 * hidden)?,
                 device.alloc::<f32>(hidden)?,
@@ -409,6 +411,7 @@ pub(crate) mod cuda {
                 device.alloc::<f32>(PARTS * hidden)?,
                 device.alloc::<f32>(plan.widest_mlp.max(1))?,
                 device.alloc::<f32>(PARTS * hidden)?,
+                device.alloc::<f32>(plan.experts.max(1))?,
             )
         };
         // `UNLIMITED_SVG_STEP_TIMES=1`: the kernel notes the GPU clock after each phase, and the
@@ -430,6 +433,7 @@ pub(crate) mod cuda {
             attn_out: slice_address(&attn_out, &stream),
             h: slice_address(&h, &stream),
             mlp_out: slice_address(&mlp_out, &stream),
+            router_logits: slice_address(&router_logits, &stream),
             cos: cos_at,
             sin: sin_at,
             barrier: slice_address(&plan.barrier, &stream),

@@ -37,8 +37,8 @@
 #define CACHE_SLOTS 3
 
 #define HEAD_DIM 128
-#define CHUNK 64
-#define KEYS_PER_WARP 8
+#define CHUNK 32
+#define KEYS_PER_WARP (CHUNK / (THREADS / WARP))
 #define THREADS 256
 #define MAX_EXPERTS 256
 #define MAX_TOPK 16
@@ -55,6 +55,7 @@ struct StepArgs {
     float* attn_out;  // PARTS × hidden
     float* h;         // the widest MLP hidden row
     float* mlp_out;   // PARTS × hidden
+    float* router_logits;  // experts
     const float* cos;
     const float* sin;
     unsigned* barrier;  // 2 counters, zero between launches
@@ -83,7 +84,7 @@ __device__ __forceinline__ float widen(uint16_t bits) { return __uint_as_float(s
 __device__ __forceinline__ float dot8_lane(const uint16_t* row, const float* x, int n) {
     const int lane = threadIdx.x & (WARP - 1);
     float acc = 0.0f;
-#pragma unroll 2
+#pragma unroll 4
     for (int i = lane * 8; i < n; i += WARP * 8) {
         const uint4 w = *reinterpret_cast<const uint4*>(row + i);
         const float4 a = *reinterpret_cast<const float4*>(x + i);
@@ -101,6 +102,9 @@ __device__ __forceinline__ float dot8(const uint16_t* row, const float* x, int n
 // Projections into `hidden` outputs are split in PARTS along their inputs, so twice as many
 // warps share them; the parts' sums are added where the result is read.
 #define PARTS 2
+
+// Grid-wide barriers, and so timing marks, per layer.
+#define PHASES 7
 
 template <typename T>
 __device__ __forceinline__ const T* ptr(uint64_t address) {
@@ -166,16 +170,12 @@ __device__ __forceinline__ float rope_at(const float* x, const float* cos, const
     return __ldcg(x + d) * cos[d] + rotated * sin[d];
 }
 
-// Softmax over the router's logits and greedy top-k, ties to the lower index; every block runs
-// this on its own copy.
-__device__ void route(const float* xs, const uint16_t* router, const StepArgs& a, float* logits, int* idx, float* weight) {
+// Softmax over the router's logits (in global memory, from the phase before) and greedy top-k,
+// ties to the lower index; every block runs this on its own copy.
+__device__ void route(const float* router_logits, const StepArgs& a, float* logits, int* idx, float* weight) {
     const int lane = threadIdx.x & (WARP - 1);
     const int warp = threadIdx.x / WARP;
-    const int warps = blockDim.x / WARP;
-    for (int e = warp; e < a.experts; e += warps) {
-        const float logit = row_dot(router + (size_t)e * a.hidden, xs, a.hidden);
-        if (lane == 0) logits[e] = logit;
-    }
+    for (int e = threadIdx.x; e < a.experts; e += blockDim.x) logits[e] = __ldcg(router_logits + e);
     __syncthreads();
     if (warp == 0) {
         float m = NEG_INF;
@@ -281,14 +281,24 @@ __device__ void attend_chunk(const StepArgs& a, int head, int chunk, float* cach
     __syncthreads();
 
     if (warp == 0) {
-        const float s0 = lane < count ? s[lane] : NEG_INF;
-        const float s1 = lane + WARP < count ? s[lane + WARP] : NEG_INF;
-        const float m = warp_max(fmaxf(s0, s1));
-        const float e0 = lane < count ? __expf(s0 - m) : 0.0f;
-        const float e1 = lane + WARP < count ? __expf(s1 - m) : 0.0f;
-        const float sum = warp_sum(e0 + e1);
-        s[lane] = e0;
-        s[lane + WARP] = e1;
+        float v[CHUNK / WARP];
+        float m = NEG_INF;
+#pragma unroll
+        for (int j = 0; j < CHUNK / WARP; ++j) {
+            const int i = lane + j * WARP;
+            v[j] = i < count ? s[i] : NEG_INF;
+            m = fmaxf(m, v[j]);
+        }
+        m = warp_max(m);
+        float sum = 0.0f;
+#pragma unroll
+        for (int j = 0; j < CHUNK / WARP; ++j) {
+            const int i = lane + j * WARP;
+            const float e = i < count ? __expf(v[j] - m) : 0.0f;
+            s[i] = e;
+            sum += e;
+        }
+        sum = warp_sum(sum);
         if (lane == 0) {
             stats[0] = m;
             stats[1] = sum;
@@ -344,7 +354,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
     int next = 0;
     mark(a, 0);
     if (a.barriers_only) {
-        for (int i = 0; i < a.layers * 6; ++i) {
+        for (int i = 0; i < a.layers * PHASES; ++i) {
             grid_sync(a.barrier);
             mark(a, 1 + i);
         }
@@ -367,7 +377,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.qkv[r] = v;
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 0);
+        mark(a, 1 + layer * PHASES + 0);
 
         // Split attention over (head, chunk).
         float* cache_k = reinterpret_cast<float*>(cache[0]);
@@ -377,7 +387,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             attend_chunk(a, item / a.chunks, item % a.chunks, cache_k, cache_v, cap, wide);
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 1);
+        mark(a, 1 + layer * PHASES + 1);
 
         // Merge each head's chunks.
         for (int head = blockIdx.x; head < a.heads; head += gridDim.x) {
@@ -398,7 +408,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             }
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 2);
+        mark(a, 1 + layer * PHASES + 2);
 
         // Output projection.
         for (int i = threadIdx.x; i < width; i += blockDim.x) wide[i] = __ldcg(a.mixed + i);
@@ -411,7 +421,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.attn_out[r] = v;
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 3);
+        mark(a, 1 + layer * PHASES + 3);
 
         // Residual add and the post-attention norm; then the expert routing.
         keep = a.resid + next * hidden;
@@ -421,36 +431,47 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
         const bool moe = plan[PLAN_MOE] != 0;
         const uint64_t* expert_table = ptr<uint64_t>(plan[PLAN_EXPERTS]);
         const int shared_inter = (int)plan[PLAN_SHARED_INTER];
-        if (moe) route(xs, ptr<uint16_t>(plan[PLAN_GATE]), a, logits, route_idx, route_weight);
-
-        // Gate and up projections and their SiLU product.
         const int inter = moe ? a.moe_inter : (int)plan[PLAN_INTER];
         const int routed_rows = moe ? a.topk * inter : 0;
         const int rows = moe ? routed_rows + shared_inter : inter;
-        for (int r = global_warp; r < rows; r += all_warps) {
-            const uint16_t* gate;
-            const uint16_t* up;
-            if (!moe) {
-                gate = ptr<uint16_t>(plan[PLAN_GATE]) + (size_t)r * hidden;
-                up = ptr<uint16_t>(plan[PLAN_UP]) + (size_t)r * hidden;
-            } else if (r < routed_rows) {
-                const int expert = route_idx[r / inter];
-                const size_t at = (size_t)(r % inter) * hidden;
-                gate = ptr<uint16_t>(expert_table[expert]) + at;
-                up = ptr<uint16_t>(expert_table[a.experts + expert]) + at;
-            } else {
-                const size_t at = (size_t)(r - routed_rows) * hidden;
-                gate = ptr<uint16_t>(plan[PLAN_SHARED]) + at;
-                up = ptr<uint16_t>(plan[PLAN_SHARED + 1]) + at;
+
+        // Gate and up projections and their SiLU product, for the rows that need no routing
+        // (a dense MLP's, the shared experts'), alongside the router's logits.
+        const int first_rows = moe ? a.experts + shared_inter : inter;
+        for (int r = global_warp; r < first_rows; r += all_warps) {
+            if (moe && r < a.experts) {
+                const float logit = dot8(ptr<uint16_t>(plan[PLAN_GATE]) + (size_t)r * hidden, xs, hidden);
+                if (lane == 0) a.router_logits[r] = logit;
+                continue;
             }
+            const int row = moe ? r - a.experts : r;
+            const size_t at = (size_t)row * hidden;
+            const uint16_t* gate = ptr<uint16_t>(moe ? plan[PLAN_SHARED] : plan[PLAN_GATE]) + at;
+            const uint16_t* up = ptr<uint16_t>(moe ? plan[PLAN_SHARED + 1] : plan[PLAN_UP]) + at;
             float g = dot8_lane(gate, xs, hidden);
             float u = dot8_lane(up, xs, hidden);
             g = warp_sum(g);
             u = warp_sum(u);
-            if (lane == 0) a.h[r] = g / (1.0f + expf(-g)) * u;
+            if (lane == 0) a.h[routed_rows + row] = g / (1.0f + expf(-g)) * u;
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 4);
+        mark(a, 1 + layer * PHASES + 4);
+
+        // The routing (every block on its own copy), then the chosen experts' gate and up rows.
+        if (moe) {
+            route(a.router_logits, a, logits, route_idx, route_weight);
+            for (int r = global_warp; r < routed_rows; r += all_warps) {
+                const int expert = route_idx[r / inter];
+                const size_t at = (size_t)(r % inter) * hidden;
+                float g = dot8_lane(ptr<uint16_t>(expert_table[expert]) + at, xs, hidden);
+                float u = dot8_lane(ptr<uint16_t>(expert_table[a.experts + expert]) + at, xs, hidden);
+                g = warp_sum(g);
+                u = warp_sum(u);
+                if (lane == 0) a.h[r] = g / (1.0f + expf(-g)) * u;
+            }
+        }
+        grid_sync(a.barrier);
+        mark(a, 1 + layer * PHASES + 5);
 
         // Down projections, weighted by the routing, plus the shared experts.
         for (int i = threadIdx.x; i < rows; i += blockDim.x) wide[i] = __ldcg(a.h + i);
@@ -485,7 +506,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.mlp_out[r] = acc;
         }
         grid_sync(a.barrier);
-        mark(a, 1 + layer * 6 + 5);
+        mark(a, 1 + layer * PHASES + 6);
         delta = a.mlp_out;
     }
 
