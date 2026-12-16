@@ -543,12 +543,6 @@ impl DeepseekOcrModel {
     /// vision towers and the projector in f32 instead, as the picture is read at full precision.
     pub fn load(config_path: &Path, weights_path: &Path, device: Device, dtype: DType) -> Result<Self> {
         let cfg = load_ocr_config(Some(config_path))?;
-        // The f32 matrix products (vision encoder, projector, prompt pass) run on the tensor
-        // cores in TF32 unless every bit must match.
-        #[cfg(feature = "cuda")]
-        if device.is_cuda() && !crate::fused_ops::exact() {
-            candle_core::cuda_backend::set_gemm_reduced_precision_f32(true);
-        }
         let bytes = profile::stage("load.read file", &device, || read_in_parallel(weights_path, 256 << 20))
             .with_context(|| format!("failed to read weights at {}", weights_path.display()))?;
         profile::stage("load.build model", &device, || {

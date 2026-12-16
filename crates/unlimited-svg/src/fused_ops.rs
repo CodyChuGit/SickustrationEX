@@ -65,8 +65,8 @@ pub fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
 }
 
 /// Whether to keep every result bit for bit as the tensor path gives it: `UNLIMITED_SVG_EXACT=1`
-/// turns off the kernels and settings that round differently (TF32 products and the one-pass SAM
-/// attention), at some cost in speed.
+/// turns off the kernels that round differently (the one-pass SAM attention), at some cost in
+/// speed.
 pub fn exact() -> bool {
     static EXACT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EXACT.get_or_init(|| std::env::var_os("UNLIMITED_SVG_EXACT").is_some_and(|value| value != "0"))
