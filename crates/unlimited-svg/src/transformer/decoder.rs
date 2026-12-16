@@ -111,6 +111,19 @@ impl TransformerDecoder {
             }
         }
 
+        // One token on top of a full cache: every layer in one launch when our kernel applies.
+        if q_len == 1
+            && batch == 1
+            && use_cache
+            && attn_bias.is_none()
+            && let Some((cos, sin)) = rope_tensors.as_ref()
+            && let Some(cache) = cache.as_deref_mut()
+            && cache.num_layers() >= total_layers
+            && let Some(hidden) = crate::fused_step::decode_layers(hidden_states, &self.weights, &self.cfg, (cos, sin), cache)?
+        {
+            return Ok(DecoderOutput { hidden_states: hidden, aux_loss: None });
+        }
+
         let mut hidden = hidden_states.clone();
         let mut aux_loss: Option<Tensor> = None;
         if let Some(existing) = cache.as_ref() {

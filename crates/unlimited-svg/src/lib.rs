@@ -14,6 +14,7 @@ mod engine;
 mod fused_attention;
 mod fused_moe;
 mod fused_ops;
+mod fused_step;
 pub mod model;
 pub mod transformer;
 pub mod vision;

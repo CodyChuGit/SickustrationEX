@@ -16,12 +16,14 @@ __device__ __forceinline__ float warp_max(float v) {
     return v;
 }
 
-// Warp-wide dot product of a bf16 row with an f32 vector. `n` is a multiple of 4 and `row` is
-// 8-byte aligned (checked on the host), so each lane reads four weights at once. A bf16 is the
-// top half of an f32, so widening it is exact.
-__device__ __forceinline__ float row_dot(const uint16_t* row, const float* x, int n) {
+// This lane's share of the dot product of a bf16 row with an f32 vector; `warp_sum` of the
+// lanes' shares is the whole. `n` is a multiple of 4 and `row` is 8-byte aligned (checked on the
+// host), so each lane reads four weights at once. A bf16 is the top half of an f32, so widening
+// it is exact.
+__device__ __forceinline__ float row_dot_lane(const uint16_t* row, const float* x, int n) {
     const int lane = threadIdx.x & (WARP - 1);
     float acc = 0.0f;
+#pragma unroll 4
     for (int i = lane * 4; i < n; i += WARP * 4) {
         const uint2 packed = *reinterpret_cast<const uint2*>(row + i);
         acc += __uint_as_float(packed.x << 16) * x[i];
@@ -29,7 +31,12 @@ __device__ __forceinline__ float row_dot(const uint16_t* row, const float* x, in
         acc += __uint_as_float(packed.y << 16) * x[i + 2];
         acc += __uint_as_float(packed.y & 0xffff0000u) * x[i + 3];
     }
-    return warp_sum(acc);
+    return acc;
+}
+
+// Warp-wide dot product of a bf16 row with an f32 vector.
+__device__ __forceinline__ float row_dot(const uint16_t* row, const float* x, int n) {
+    return warp_sum(row_dot_lane(row, x, n));
 }
 
 // Warp-wide dot product of two f32 vectors.

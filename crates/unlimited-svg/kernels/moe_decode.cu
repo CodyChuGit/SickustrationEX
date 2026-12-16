@@ -106,13 +106,17 @@ extern "C" __global__ void moe_gate_up(const float* x, const uint64_t* table, in
         gate = reinterpret_cast<const uint16_t*>(table[expert]) + (size_t)row * hidden;
         up = reinterpret_cast<const uint16_t*>(table[experts + expert]) + (size_t)row * hidden;
     }
-    const float g = row_dot(gate, xs, hidden);
-    const float u = row_dot(up, xs, hidden);
+    // Both rows' reads go out before either reduction.
+    float g = row_dot_lane(gate, xs, hidden);
+    float u = row_dot_lane(up, xs, hidden);
+    g = warp_sum(g);
+    u = warp_sum(u);
     if ((threadIdx.x & (WARP - 1)) == 0) h[(size_t)slot * inter + row] = g / (1.0f + expf(-g)) * u;
 }
 
 // grid ceil(hidden / warps). Each warp makes one output channel from every chosen expert, then
-// adds the shared experts' channel.
+// adds the shared experts' channel. Each lane weights and sums its share of every expert before
+// the one reduction across the warp, so all the weight reads are in flight together.
 extern "C" __global__ void moe_down(const float* h, const uint64_t* table, int experts, const int* idx,
                                     const float* weight, int hidden, int inter, int topk,
                                     const uint16_t* shared_down, int shared_inter, float* out) {
@@ -123,8 +127,9 @@ extern "C" __global__ void moe_down(const float* h, const uint64_t* table, int e
     float acc = 0.0f;
     for (int k = 0; k < topk; ++k) {
         const uint16_t* down = reinterpret_cast<const uint16_t*>(table[2 * experts + idx[k]]) + (size_t)row * inter;
-        acc += weight[k] * row_dot(down, hs + (size_t)k * inter, inter);
+        acc += weight[k] * row_dot_lane(down, hs + (size_t)k * inter, inter);
     }
-    if (shared_inter > 0) acc += row_dot(shared_down + (size_t)row * shared_inter, hs + (size_t)topk * inter, shared_inter);
+    if (shared_inter > 0) acc += row_dot_lane(shared_down + (size_t)row * shared_inter, hs + (size_t)topk * inter, shared_inter);
+    acc = warp_sum(acc);
     if ((threadIdx.x & (WARP - 1)) == 0) out[row] = acc;
 }

@@ -793,6 +793,11 @@ fn attend(
         Some((rel_h, rel_w)) => Some(decomposed_rel_bias(&q, spatial, rel_h, rel_w)?),
         None => None,
     };
+    // Our one-pass kernel never holds the scores at all.
+    let flash_bias = bias.as_ref().map(|(rh, rw)| (rh, rw));
+    if let Some(out) = crate::fused_ops::sam_flash_attention(&q, &k.reshape((bh, seq, head_dim))?, &v, flash_bias, scale as f32)? {
+        return Ok(out.reshape((batch, heads, seq, head_dim))?);
+    }
     let row_bytes = seq.saturating_mul(4).max(1);
     let head_bytes = row_bytes.saturating_mul(seq);
     let heads_per_step = (block_bytes / head_bytes.max(1)).clamp(1, bh.max(1));

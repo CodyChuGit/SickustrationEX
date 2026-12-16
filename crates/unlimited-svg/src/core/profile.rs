@@ -9,6 +9,11 @@
 //! queueing up, so the run keeps its normal pace. A step's time minus its kernels' is Candle's
 //! own operations and the gaps between launches.
 //!
+//! `UNLIMITED_SVG_PROFILE=host`: nothing waits for the GPU; the decode stages are timed on the
+//! CPU clock alone. A step's time is then how long the CPU takes to queue its launches, and the
+//! pick's is mostly waiting for the GPU to finish them: a step much longer than the pick means the
+//! GPU sits waiting for launches.
+//!
 //! With the variable unset every stage runs untimed and unsynchronised.
 
 use anyhow::Result;
@@ -21,6 +26,7 @@ enum Mode {
     Off,
     Synced,
     Gpu,
+    Host,
 }
 
 fn mode() -> Mode {
@@ -28,6 +34,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(|| match std::env::var("UNLIMITED_SVG_PROFILE").ok().as_deref() {
         None | Some("" | "0") => Mode::Off,
         Some("gpu") => Mode::Gpu,
+        Some("host") => Mode::Host,
         Some(_) => Mode::Synced,
     })
 }
@@ -52,11 +59,16 @@ fn add(name: &'static str, took: Duration) {
     }
 }
 
+/// Adds `took` to the stage `name`, timed by the caller (on the GPU's own clock, say).
+pub fn record(name: &'static str, took: Duration) {
+    add(name, took);
+}
+
 /// Runs one launch of our kernels as `name`: timed like a stage with `UNLIMITED_SVG_PROFILE=1`,
 /// on the GPU with events with `UNLIMITED_SVG_PROFILE=gpu`.
 pub fn kernel<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
     match mode() {
-        Mode::Off => work(),
+        Mode::Off | Mode::Host => work(),
         Mode::Synced => stage(name, device, work),
         Mode::Gpu => gpu::kernel(name, device, work),
     }
@@ -122,6 +134,15 @@ mod gpu {
 pub fn stage<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let timed = match mode() {
         Mode::Off => false,
+        Mode::Host => {
+            if !name.starts_with("decode.") {
+                return work();
+            }
+            let started = Instant::now();
+            let out = work()?;
+            add(name, started.elapsed());
+            return Ok(out);
+        }
         Mode::Synced => true,
         Mode::Gpu => name.starts_with("run.") || name.starts_with("decode.step"),
     };

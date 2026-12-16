@@ -64,6 +64,33 @@ pub fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
     }
 }
 
+/// Whether to keep every result bit for bit as the tensor path gives it: `UNLIMITED_SVG_EXACT=1`
+/// turns off the kernels that round differently (the one-pass SAM attention), at some cost in
+/// speed.
+pub fn exact() -> bool {
+    static EXACT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EXACT.get_or_init(|| std::env::var_os("UNLIMITED_SVG_EXACT").is_some_and(|value| value != "0"))
+}
+
+/// The SAM encoder's whole attention in one pass, `softmax(q · kᵀ × scale + bias) · v`, for f32
+/// `q`, `k`, `v` (heads, seq, 64) on the GPU, with the relative-position halves of
+/// [`sam_bias_softmax`]. The products run in TF32, so the result is close to but not the same bits
+/// as the tensor path; `None` when the kernel does not apply or [`exact`] is set.
+pub fn sam_flash_attention(q: &Tensor, k: &Tensor, v: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+    if !crate::fused_moe::wanted() || exact() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::sam_flash_attention(q, k, v, bias, scale)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (q, k, v, bias, scale);
+        Ok(None)
+    }
+}
+
 /// The SAM encoder's attention probabilities: `softmax(scores × scale + bias)` over the last
 /// dimension of f32 `scores` (heads, rows, keys) on the GPU, where `bias` gives the relative
 /// position halves (heads, rows, kh) and (heads, rows, kw) with keys = kh × kw. Bit for bit what
@@ -90,7 +117,7 @@ mod cuda {
     use crate::core::profile;
     use crate::fused_moe::cuda::{
         address,
-        ptx::{OPS_DECODE, SAM_SOFTMAX},
+        ptx::{OPS_DECODE, SAM_FLASH, SAM_SOFTMAX},
     };
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg};
     use candle_core::{CudaDevice, CudaStorage, DType, Device, Shape, Storage, op::BackpropOp};
@@ -270,6 +297,73 @@ mod cuda {
         })
     }
 
+    /// Head size the one-pass attention kernel is built for, and its query and key tile.
+    const FLASH_HEAD_DIM: usize = 64;
+    const FLASH_TILE: usize = 64;
+
+    pub(super) fn sam_flash_attention(q: &Tensor, k: &Tensor, v: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+        let Device::Cuda(_) = q.device() else { return Ok(None) };
+        let (heads, seq, dim) = q.dims3()?;
+        if dim != FLASH_HEAD_DIM || seq == 0 || k.dims() != q.dims() || v.dims() != q.dims() {
+            return Ok(None);
+        }
+        let (rh, rw, kh, kw) = match bias {
+            Some((rh, rw)) => {
+                let (bh, br, kh) = rh.dims3()?;
+                let (wh, wr, kw) = rw.dims3()?;
+                if (bh, br, wh, wr) != (heads, seq, heads, seq) || kh * kw != seq {
+                    return Ok(None);
+                }
+                (Some(rh.contiguous()?), Some(rw.contiguous()?), kh, kw)
+            }
+            None => (None, None, 1, seq),
+        };
+        let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
+        let (seq_i, kh_i, kw_i, has_bias) = (seq as i32, kh as i32, kw as i32, i32::from(rh.is_some()));
+        let config = LaunchConfig { grid_dim: (seq.div_ceil(FLASH_TILE) as u32, heads as u32, 1), block_dim: (128, 1, 1), shared_mem_bytes: 0 };
+        with_f32(&q, |device, q_in| {
+            // Without a bias the kernel never reads `rh` or `rw`; the queries stand in for them.
+            let rh = rh.as_ref().unwrap_or(&q);
+            let rw = rw.as_ref().unwrap_or(&q);
+            let found = with_f32(&k, |_, k_in| {
+                with_f32(&v, |_, v_in| {
+                    with_f32(rh, |_, rh_in| {
+                        with_f32(rw, |_, rw_in| {
+                            // SAFETY: every element is written by the kernel below before it is read.
+                            let mut out = unsafe { device.alloc::<f32>(heads * seq * dim)? };
+                            let func = device.get_or_load_custom_func("sam_flash_attention", "unlimited_svg_sam_flash", SAM_FLASH)?;
+                            let stream = device.cuda_stream();
+                            let mut launch = stream.launch_builder(&func);
+                            launch
+                                .arg(&q_in)
+                                .arg(&k_in)
+                                .arg(&v_in)
+                                .arg(&rh_in)
+                                .arg(&rw_in)
+                                .arg(&seq_i)
+                                .arg(&kh_i)
+                                .arg(&kw_i)
+                                .arg(&scale)
+                                .arg(&has_bias)
+                                .arg(&mut out);
+                            profile::kernel("kernel.sam_flash", &Device::Cuda(device.clone()), || {
+                                // SAFETY: the arguments match `sam_flash_attention`; `q_in`, `k_in`,
+                                // `v_in` and `out` hold `heads × seq × 64` floats, the grid covers
+                                // every query row once and the kernel skips rows and keys past
+                                // `seq`; with a bias, `rh_in` holds `heads × seq × kh` and `rw_in`
+                                // `heads × seq × kw` floats with kh × kw = seq.
+                                unsafe { launch.launch(config) }?;
+                                Ok(())
+                            })?;
+                            Ok(Some(out))
+                        })
+                    })
+                })
+            })?;
+            Ok(found.map(|out| wrap(out, device, (heads, seq, dim))))
+        })
+    }
+
     pub(super) fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
         let Device::Cuda(_) = logits.device() else { return Ok(None) };
         let n = logits.elem_count();
@@ -380,6 +474,32 @@ mod tests {
             let bias = rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((heads, rows, keys))?;
             let reference = candle_nn::ops::softmax(&raw.affine(0.125, 0.0)?.add(&bias)?, candle_core::D::Minus1)?;
             assert_eq!(fused.flatten_all()?.to_vec1::<f32>()?, reference.flatten_all()?.to_vec1::<f32>()?);
+        }
+        Ok(())
+    }
+
+    /// The one-pass SAM attention lands within TF32 rounding of the tensor path, part tiles too.
+    #[test]
+    fn the_one_pass_sam_attention_stays_close_to_the_tensor_path() -> Result<()> {
+        let device = Device::new_cuda(0)?;
+        // Windowed, a grid that leaves part of a tile, and a global-sized grid.
+        for (heads, kh, kw, with_bias) in [(3, 14, 14, true), (2, 15, 20, false), (1, 64, 64, true)] {
+            let seq = kh * kw;
+            let q = Tensor::randn(0f32, 1.0, (heads, seq, 64), &device)?;
+            let k = Tensor::randn(0f32, 1.0, (heads, seq, 64), &device)?;
+            let v = Tensor::randn(0f32, 1.0, (heads, seq, 64), &device)?;
+            let rh = Tensor::randn(0f32, 1.0, (heads, seq, kh), &device)?;
+            let rw = Tensor::randn(0f32, 1.0, (heads, seq, kw), &device)?;
+            let bias = with_bias.then_some((&rh, &rw));
+            let fused = sam_flash_attention(&q, &k, &v, bias, 0.125)?.expect("these grids fit the kernel");
+            let mut scores = q.matmul(&k.t()?)?.affine(0.125, 0.0)?;
+            if with_bias {
+                scores = scores.add(&rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((heads, seq, seq))?)?;
+            }
+            let reference = candle_nn::ops::softmax(&scores, candle_core::D::Minus1)?.matmul(&v)?;
+            let worst = gap(&fused, &reference)?;
+            let scale = reference.abs()?.max_all()?.to_scalar::<f32>()?;
+            assert!(worst < scale * 1e-2, "worst difference {worst} against values up to {scale}");
         }
         Ok(())
     }
