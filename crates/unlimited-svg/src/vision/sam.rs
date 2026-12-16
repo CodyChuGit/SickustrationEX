@@ -162,15 +162,17 @@ impl SamBackbone {
             x = x.add(&pos)?;
         }
 
+        let device = x.device().clone();
         for block in &self.blocks {
             x = block.forward(&x)?;
         }
 
         let x = x.permute((0, 3, 1, 2))?.contiguous().context("sam transformer output permute not contiguous")?;
 
-        let x = self.neck.forward(&x).map_err(|err| anyhow!("neck forward failed: {err}"))?;
-
-        let x = self.downsample.forward(x).map_err(|err| anyhow!("downsample forward failed: {err}"))?;
+        let x = crate::core::profile::stage("sam.neck+downsample", &device, || {
+            let x = self.neck.forward(&x).map_err(|err| anyhow!("neck forward failed: {err}"))?;
+            self.downsample.forward(x).map_err(|err| anyhow!("downsample forward failed: {err}"))
+        })?;
 
         Ok(x)
     }
@@ -450,19 +452,24 @@ impl SamBlock {
 
     fn forward(&self, input: &Tensor) -> Result<Tensor> {
         let (_batch, height, width, _channels) = input.shape().dims4()?;
+        let device = input.device();
         let normed = self.norm1.forward(input)?;
         let attn_out = if self.window_size > 0 {
-            let (windows, pad_hw) = window_partition(&normed, self.window_size)?;
-            let attn_windows = self.attn.forward(&windows, (self.window_size, self.window_size))?;
-            window_unpartition(&attn_windows, self.window_size, pad_hw, (height, width))?
+            crate::core::profile::stage("sam.attention (windowed)", device, || {
+                let (windows, pad_hw) = window_partition(&normed, self.window_size)?;
+                let attn_windows = self.attn.forward(&windows, (self.window_size, self.window_size))?;
+                window_unpartition(&attn_windows, self.window_size, pad_hw, (height, width))
+            })?
         } else {
-            self.attn.forward(&normed, (height, width))?
+            crate::core::profile::stage("sam.attention (global)", device, || self.attn.forward(&normed, (height, width)))?
         };
 
         let residual = input.add(&attn_out)?;
-        let normed2 = self.norm2.forward(&residual)?;
-        let mlp_out = self.mlp.forward(&normed2)?;
-        Ok(residual.add(&mlp_out)?)
+        crate::core::profile::stage("sam.mlp+norms", device, || {
+            let normed2 = self.norm2.forward(&residual)?;
+            let mlp_out = self.mlp.forward(&normed2)?;
+            Ok(residual.add(&mlp_out)?)
+        })
     }
 }
 

@@ -62,7 +62,6 @@ extern "C" __global__ void attn_partial(const float* qkv, const float* cos, cons
     const int count = min(CHUNK, len - start);
     const int warp = threadIdx.x / WARP;
     const int warps = blockDim.x / WARP;
-#pragma unroll 4
     for (int i = warp; i < count; i += warps) {
         const int t = start + i;
         const float* key = t < past ? cache_k + ((size_t)head * cap + t) * head_dim : k;
@@ -73,16 +72,11 @@ extern "C" __global__ void attn_partial(const float* qkv, const float* cos, cons
 
     float m = NEG_INF;
     for (int i = 0; i < count; ++i) m = fmaxf(m, s[i]);
-    // Each exponential once, by one thread, instead of by every thread (blockDim >= CHUNK).
-    __syncthreads();
-    if (d < count) s[d] = expf(s[d] - m);
-    __syncthreads();
     float sum = 0.0f;
     float mix = 0.0f;
-#pragma unroll 8
     for (int i = 0; i < count; ++i) {
         const int t = start + i;
-        const float e = s[i];
+        const float e = expf(s[i] - m);
         sum += e;
         mix += e * (t < past ? cache_v[((size_t)head * cap + t) * head_dim + d] : v_in[d]);
     }

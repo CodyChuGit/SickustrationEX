@@ -106,7 +106,7 @@ mod cuda {
             && head_dim.is_multiple_of(4)
             && hidden.is_multiple_of(4)
             && head_dim.is_multiple_of(32)
-            && (CHUNK..=1024).contains(&head_dim)
+            && head_dim <= 1024
             && hidden * 4 <= SHARED_LIMIT;
         if !fits {
             return Ok(None);

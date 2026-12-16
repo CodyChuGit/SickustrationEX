@@ -22,9 +22,6 @@ __device__ __forceinline__ float warp_max(float v) {
 __device__ __forceinline__ float row_dot(const uint16_t* row, const float* x, int n) {
     const int lane = threadIdx.x & (WARP - 1);
     float acc = 0.0f;
-    // Unrolled so a lane's loads go out together instead of one memory round trip per step;
-    // the additions keep their order.
-#pragma unroll 8
     for (int i = lane * 4; i < n; i += WARP * 4) {
         const uint2 packed = *reinterpret_cast<const uint2*>(row + i);
         acc += __uint_as_float(packed.x << 16) * x[i];
@@ -39,7 +36,6 @@ __device__ __forceinline__ float row_dot(const uint16_t* row, const float* x, in
 __device__ __forceinline__ float dot_f32(const float* a, const float* b, int n) {
     const int lane = threadIdx.x & (WARP - 1);
     float acc = 0.0f;
-#pragma unroll 8
     for (int i = lane; i < n; i += WARP) acc += a[i] * b[i];
     return warp_sum(acc);
 }
