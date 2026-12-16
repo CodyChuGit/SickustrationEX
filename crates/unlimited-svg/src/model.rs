@@ -538,16 +538,18 @@ impl DeepseekOcrModel {
 
     /// Load the model from its `config.json` and its single `.safetensors` weights file.
     ///
-    /// The weights file is read once into memory and every tensor is converted to `dtype` and
-    /// moved to `device` as it is taken; low-precision models also keep f32 copies of the
-    /// vision towers, the projector and the output head, which is how the upstream port keeps
-    /// their results close to the reference.
+    /// The weights file is read once into memory, in parallel pieces, and every tensor is
+    /// converted to `dtype` and moved to `device` as it is taken; low-precision models keep the
+    /// vision towers and the projector in f32 instead, as the picture is read at full precision.
     pub fn load(config_path: &Path, weights_path: &Path, device: Device, dtype: DType) -> Result<Self> {
         let cfg = load_ocr_config(Some(config_path))?;
-        let bytes = std::fs::read(weights_path).with_context(|| format!("failed to read weights at {}", weights_path.display()))?;
-        let vb = VarBuilder::from_buffered_safetensors(bytes, dtype, &device)
-            .with_context(|| format!("failed to parse weights at {}", weights_path.display()))?;
-        Self::from_var_builder(cfg, &vb, device, dtype, weights_path.to_path_buf())
+        let bytes = profile::stage("load.read file", &device, || read_in_parallel(weights_path, 256 << 20))
+            .with_context(|| format!("failed to read weights at {}", weights_path.display()))?;
+        profile::stage("load.build model", &device, || {
+            let vb = VarBuilder::from_buffered_safetensors(bytes, dtype, &device)
+                .with_context(|| format!("failed to parse weights at {}", weights_path.display()))?;
+            Self::from_var_builder(cfg, &vb, device.clone(), dtype, weights_path.to_path_buf())
+        })
     }
 
     /// Build the model from `cfg` and weights `vb` gives in `dtype` on `device`.
@@ -1440,6 +1442,37 @@ fn prepare_vision_inputs(
     result
 }
 
+/// The whole file at `path`, read by several threads at once, each from its own handle: one
+/// reader leaves a fast SSD, or the file cache, mostly idle.
+fn read_in_parallel(path: &Path, piece: usize) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = usize::try_from(std::fs::metadata(path)?.len()).context("weights file too large for this machine")?;
+    let mut bytes = vec![0u8; len];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let pieces: Vec<(usize, &mut [u8])> = bytes.chunks_mut(piece.max(1)).enumerate().map(|(i, part)| (i * piece.max(1), part)).collect();
+    let queue = std::sync::Mutex::new(pieces);
+    std::thread::scope(|scope| -> Result<()> {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| -> Result<()> {
+                    let mut file = std::fs::File::open(path)?;
+                    loop {
+                        let next = queue.lock().map_err(|_| anyhow::anyhow!("weights reader poisoned"))?.pop();
+                        let Some((offset, piece)) = next else { return Ok(()) };
+                        file.seek(SeekFrom::Start(offset as u64))?;
+                        file.read_exact(piece)?;
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().map_err(|_| anyhow::anyhow!("weights reader panicked"))??;
+        }
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
 fn compute_image_embeddings(model: &DeepseekOcrModel, owned_inputs: &[OwnedVisionInput]) -> Result<Vec<Tensor>> {
     let timer = Timer::new("vision.compute_embeddings");
     if owned_inputs.is_empty() {
@@ -1577,4 +1610,21 @@ fn build_image_placeholders(
 
     anyhow::ensure!(placeholders.len() == expected_tokens, "placeholder count {} does not match expected {}", placeholders.len(), expected_tokens);
     Ok(placeholders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_in_parallel;
+
+    /// Read in pieces by several threads, the file comes back whole and in order, with a last
+    /// piece shorter than the rest.
+    #[test]
+    fn the_weights_file_reads_back_whole_in_pieces() {
+        let path = std::env::temp_dir().join(format!("unlimited-svg-read-{}", std::process::id()));
+        let data: Vec<u8> = (0..10_007u32).map(|i| (i.wrapping_mul(31) >> 3) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let read = read_in_parallel(&path, 997).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(read == data, "the pieces land where they were read from");
+    }
 }
