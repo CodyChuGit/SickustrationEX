@@ -77,6 +77,9 @@ pub(crate) mod cuda {
     const MAX_TOPK: usize = 16;
     const PLAN_SLOTS: usize = 16;
     const CACHE_SLOTS: usize = 3;
+    /// The kernel's phases in each layer, in order, as the profile names them; each includes
+    /// the wait at the barrier that ends it.
+    const PHASES: [&str; 6] = ["step.norm+qkv", "step.attention", "step.merge", "step.out_proj", "step.norm+route+gate_up", "step.down"];
     /// Matches `PARTS`: the output and down projections are split in this many parts.
     const PARTS: usize = 2;
     /// Floats of the attention work area: query, key, CHUNK scores, two partial mixes, two stats.
@@ -104,6 +107,7 @@ pub(crate) mod cuda {
         cos: u64,
         sin: u64,
         barrier: u64,
+        times: u64,
         layers: i32,
         hidden: i32,
         heads: i32,
@@ -114,6 +118,7 @@ pub(crate) mod cuda {
         topk: i32,
         moe_inter: i32,
         norm_topk: i32,
+        barriers_only: i32,
         routed_scale: f32,
         eps: f32,
         inv_n: f32,
@@ -121,7 +126,7 @@ pub(crate) mod cuda {
     }
 
     // SAFETY: `StepArgs` is `repr(C)`, made only of integers and floats, and laid out as the
-    // kernel's `StepArgs` (fourteen 64-bit values, ten 32-bit integers, four floats).
+    // kernel's `StepArgs` (fifteen 64-bit values, eleven 32-bit integers, four floats).
     unsafe impl DeviceRepr for StepArgs {}
 
     pub(super) struct Plan {
@@ -406,6 +411,13 @@ pub(crate) mod cuda {
                 device.alloc::<f32>(PARTS * hidden)?,
             )
         };
+        // `UNLIMITED_SVG_STEP_TIMES=1`: the kernel notes the GPU clock after each phase, and the
+        // phases' times join the profile. `UNLIMITED_SVG_STEP_BARRIERS_ONLY=1` skips all the
+        // work, to time the barriers alone: the answer is then wrong.
+        let timed = std::env::var_os("UNLIMITED_SVG_STEP_TIMES").is_some_and(|value| value != "0");
+        let barriers_only = std::env::var_os("UNLIMITED_SVG_STEP_BARRIERS_ONLY").is_some_and(|value| value != "0");
+        let marks = 1 + plan.layers * PHASES.len();
+        let times = if timed { Some(device.alloc_zeros::<u64>(marks)?) } else { None };
         let args = StepArgs {
             plans: slice_address(&plan.plans, &stream),
             caches: caches_at,
@@ -421,6 +433,7 @@ pub(crate) mod cuda {
             cos: cos_at,
             sin: sin_at,
             barrier: slice_address(&plan.barrier, &stream),
+            times: times.as_ref().map_or(0, |times| slice_address(times, &stream)),
             layers: plan.layers as i32,
             hidden: hidden as i32,
             heads: plan.heads as i32,
@@ -431,6 +444,7 @@ pub(crate) mod cuda {
             topk: plan.topk as i32,
             moe_inter: plan.moe_inter as i32,
             norm_topk: i32::from(cfg.norm_topk_prob),
+            barriers_only: i32::from(barriers_only),
             routed_scale: cfg.routed_scaling_factor,
             eps: cfg.rms_norm_eps,
             inv_n: (1.0 / hidden as f64) as f32,
@@ -451,6 +465,13 @@ pub(crate) mod cuda {
             Ok(())
         })?;
         cache.advance(plan.layers)?;
+        if let Some(times) = times {
+            let times = stream.clone_dtoh(&times)?;
+            for (i, pair) in times.windows(2).enumerate() {
+                let took = std::time::Duration::from_nanos(pair[1].saturating_sub(pair[0]));
+                profile::record(PHASES[i % PHASES.len()], took);
+            }
+        }
         let out = CudaStorage::wrap_cuda_slice(out, device.clone());
         Ok(Some(Tensor::from_storage(Storage::Cuda(out), x.shape().clone(), BackpropOp::none(), false)))
     }

@@ -59,6 +59,11 @@ fn add(name: &'static str, took: Duration) {
     }
 }
 
+/// Adds `took` to the stage `name`, timed by the caller (on the GPU's own clock, say).
+pub fn record(name: &'static str, took: Duration) {
+    add(name, took);
+}
+
 /// Runs one launch of our kernels as `name`: timed like a stage with `UNLIMITED_SVG_PROFILE=1`,
 /// on the GPU with events with `UNLIMITED_SVG_PROFILE=gpu`.
 pub fn kernel<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {

@@ -58,6 +58,7 @@ struct StepArgs {
     const float* cos;
     const float* sin;
     unsigned* barrier;  // 2 counters, zero between launches
+    unsigned long long* times;  // with timing on: the clock at the start and after each phase
     int layers;
     int hidden;
     int heads;
@@ -68,6 +69,7 @@ struct StepArgs {
     int topk;
     int moe_inter;
     int norm_topk;
+    int barriers_only;  // 1: skip all work, to time the barriers alone (the result is wrong)
     float routed_scale;
     float eps;
     float inv_n;
@@ -103,6 +105,17 @@ __device__ __forceinline__ float dot8(const uint16_t* row, const float* x, int n
 template <typename T>
 __device__ __forceinline__ const T* ptr(uint64_t address) {
     return reinterpret_cast<const T*>(address);
+}
+
+__device__ __forceinline__ unsigned long long now_ns() {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %globaltimer;" : "=l"(t));
+    return t;
+}
+
+// With timing on, block 0 notes the clock as mark `n`.
+__device__ __forceinline__ void mark(const StepArgs& a, int n) {
+    if (a.times && blockIdx.x == 0 && threadIdx.x == 0) a.times[n] = now_ns();
 }
 
 // Every block waits here until every block has arrived. The cooperative launch guarantees all
@@ -329,6 +342,14 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
     const float* base = a.x_in;
     const float* delta = nullptr;
     int next = 0;
+    mark(a, 0);
+    if (a.barriers_only) {
+        for (int i = 0; i < a.layers * 6; ++i) {
+            grid_sync(a.barrier);
+            mark(a, 1 + i);
+        }
+        return;
+    }
     for (int layer = 0; layer < a.layers; ++layer) {
         const uint64_t* plan = a.plans + (size_t)layer * PLAN_SLOTS;
         const uint64_t* cache = a.caches + (size_t)layer * CACHE_SLOTS;
@@ -346,6 +367,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.qkv[r] = v;
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 0);
 
         // Split attention over (head, chunk).
         float* cache_k = reinterpret_cast<float*>(cache[0]);
@@ -355,6 +377,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             attend_chunk(a, item / a.chunks, item % a.chunks, cache_k, cache_v, cap, wide);
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 1);
 
         // Merge each head's chunks.
         for (int head = blockIdx.x; head < a.heads; head += gridDim.x) {
@@ -375,6 +398,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             }
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 2);
 
         // Output projection.
         for (int i = threadIdx.x; i < width; i += blockDim.x) wide[i] = __ldcg(a.mixed + i);
@@ -387,6 +411,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.attn_out[r] = v;
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 3);
 
         // Residual add and the post-attention norm; then the expert routing.
         keep = a.resid + next * hidden;
@@ -425,6 +450,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.h[r] = g / (1.0f + expf(-g)) * u;
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 4);
 
         // Down projections, weighted by the routing, plus the shared experts.
         for (int i = threadIdx.x; i < rows; i += blockDim.x) wide[i] = __ldcg(a.h + i);
@@ -459,6 +485,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
             if (lane == 0) a.mlp_out[r] = acc;
         }
         grid_sync(a.barrier);
+        mark(a, 1 + layer * 6 + 5);
         delta = a.mlp_out;
     }
 
