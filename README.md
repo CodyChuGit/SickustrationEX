@@ -44,7 +44,7 @@
 <p align="center">
   <img src="docs/images/sx/hero.gif" alt="The Neon Drive poster as a picture on the left. On the right, Unlimited-SVG draws it as SVG in the order it wrote it: the gradient sky and stars, the striped sun, the mountains, the perspective grid, then the glowing NEON DRIVE title and the small lettering, while the SVG source streams underneath" width="100%">
   <br>
-  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, reads a picture and writes it out as SVG, one shape at a time: sky, stars, sun, mountains, grid, then the glowing title. This is the model's real, unedited answer from an RTX 5090 (2,055 tokens, about 5 s of generation), replayed in the order it wrote it. The result is editable vector art: gradients, a clip-path, a pattern of stars and live text.</sub>
+  <sub><b>AI Redraw</b>: Baidu's Unlimited-SVG, run in Rust inside the app, reads a picture and writes it out as SVG, one shape at a time: sky, stars, sun, mountains, grid, then the glowing title. This is the model's real, unedited answer from an RTX 5090 (2,055 tokens, about 4 s of generation), replayed in the order it wrote it. The result is editable vector art: gradients, a clip-path, a pattern of stars and live text.</sub>
 </p>
 
 <br>
@@ -237,29 +237,29 @@ replies `{id, framing, characters, warnings}`. Full details: [`docs/ai-redraw.md
 
 ## 💻 Will it run on my computer?
 
-The engine computes in **BF16 on an NVIDIA GPU** and **F32 on the CPU**. To stay close to the
-reference model, it keeps F32 copies of some layers next to the BF16 weights, so it needs more
-memory than the 6.7 GB download.
+The engine computes in **BF16 on an NVIDIA GPU** and **F32 on the CPU**. The decoder keeps one
+BF16 copy of its weights and works in F32 inside our kernels; the vision encoders are kept in F32,
+as the picture is read at full precision. On the GPU that needs about 10 GB.
 
 | Setup | What to expect | Status |
 |---|---|---|
-| **RTX 5090** (32 GB) | The reference card: peaks at about 22 GB | 🟢 tested: a detailed poster in 5–7 s (about 400 tokens/s) |
-| **RTX 3090 / 4090** (24 GB) | Should fit, with little room to spare (the 5090 peaked at about 22 GB) | ⚪ not tested yet |
-| **12–16 GB cards** | Probably too small with the F32 copies; a lean mode without them is on the roadmap | ⚪ not tested yet |
+| **RTX 5090** (32 GB) | The reference card: peaks at about 10 GB | 🟢 tested: a detailed poster in 4–6 s (about 500 tokens/s) |
+| **RTX 3090 / 4090** (24 GB) | Should fit with room to spare (the 5090 peaks at about 10 GB) | ⚪ not tested yet |
+| **12–16 GB cards** | Should fit (about 10 GB at peak on the 5090) | ⚪ not tested yet |
 | **CPU** (32 GB+ RAM) | Works anywhere, F32; a complex redraw can take a long time | 🟢 runs; the whole pipeline is tested on a small random-weight model in the test suite |
 | **Mac** | CPU only for now (the GPU path is CUDA) | 🟡 CPU build |
 
 Measured on an RTX 5090 (driver 621.24, CUDA 13.4), the model's whole answer, unedited. The first
 runs were slow; a rewritten KV cache and our own CUDA kernels for the decoder's attention,
-mixture-of-experts, normalisation and output steps made generation about 75 times faster, with the
-same SVG, byte for byte:
+mixture-of-experts, normalisation and output steps and the SAM image encoder's attention made it
+about 95 times faster, with the same SVG, byte for byte. The times include reading the picture:
 
 | Picture | Tokens | First runs | Now | Peak VRAM |
 |---|---|---|---|---|
-| Neon Drive poster, 720 × 900 | 2,055 | 393 s (5.2 tokens/s) | 5.2 s (396 tokens/s) | 21.3 GB |
-| Perspective city, 1600 × 1000 | 2,784 | 465 s (6.0 tokens/s) | 6.6 s (421 tokens/s) | 21.3 GB |
+| Neon Drive poster, 720 × 900 | 2,055 | 393 s (5.2 tokens/s) | 4.1 s (497 tokens/s) | 10.2 GB |
+| Perspective city, 1600 × 1000 | 2,784 | 465 s (6.0 tokens/s) | 5.4 s (514 tokens/s) | 10.2 GB |
 
-Loading takes about 3 seconds once the file is cached. Full notes:
+Loading takes about 1.7 seconds once the file is cached. Full notes:
 [`docs/redraw-samples/results.md`](docs/redraw-samples/results.md). On Windows with CUDA 13, build
 with `set NVCC_PREPEND_FLAGS=-Xcompiler /Zc:preprocessor`.
 
@@ -357,7 +357,7 @@ The full feature list, file formats and platform notes are in upstream's
 - [x] Cancel that stops the model between tokens
 - [x] The whole pipeline tested on a small random-weight model, in F32 and BF16
 - [x] First full-weights run on an RTX 5090, with measured speed and memory
-- [x] **Faster generation on detailed pictures**: about 400 tokens/s on an RTX 5090, from 5–8 (KV cache rewrite and our own CUDA kernels)
+- [x] **Faster generation on detailed pictures**: about 500 tokens/s on an RTX 5090, from 5–8, in about 10 GB (KV cache rewrite, one copy of each weight and our own CUDA kernels)
 - [ ] A lean memory mode without the F32 copies, for 12–16 GB cards
 - [ ] Live preview: draw the SVG on the canvas as the model writes it
 - [ ] Packaged releases for Windows and Linux, under SickustrationEX's own name

@@ -44,12 +44,14 @@ time from loading to the last token, including the image encoder. Peak VRAM is t
    launches each, which our own kernels in `crates/unlimited-svg/kernels/` now do in three or four. After that the
    RMSNorms and residual adds were the largest stage, then the shared experts and the vocabulary projection; one
    kernel now does each norm with its residual add, the shared experts run inside the MoE kernels, the vocabulary
-   projection reads the bf16 weight, and the greedy pick runs on the GPU. Same machine, same pictures, every SVG
-   byte-identical to the ones here:
+   projection reads the bf16 weight, and the greedy pick runs on the GPU. Last, each weight is kept once (the f32
+   copies of the decoder, the head and the bf16 vision copy are gone), the SAM encoder's attention softmax is one
+   bit-exact kernel, the MoE routing runs across a block, the greedy pick takes two passes and the weights file is
+   read by several threads. Same machine, same pictures, every SVG byte-identical to the ones here:
 
-   | Picture | Tokens | Here | Cache fix | + MoE kernel | + attention kernel | + norm, shared expert, head kernels |
-   |---|---|---|---|---|---|---|
-   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s | 5.2 s, 396/s |
-   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s | 6.6 s, 421/s |
+   | Picture | Tokens | Here | Cache fix | + MoE kernel | + attention kernel | + norm, shared expert, head kernels | + one copy of each weight, SAM softmax, routing |
+   |---|---|---|---|---|---|---|---|
+   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s | 5.2 s, 396/s | 4.1 s, 497/s |
+   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s | 6.6 s, 421/s | 5.4 s, 514/s |
 
-   Peak VRAM is unchanged at about 21.3 GB.
+   Peak VRAM was about 21.3 GB until the last step and is now 10.2 GB; loading went from about 2.4 s to 1.7 s.
