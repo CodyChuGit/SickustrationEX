@@ -239,8 +239,7 @@ mod tests {
 
     fn linear(rows: usize, cols: usize, device: &Device) -> Result<LinearWeights> {
         let weight = (Tensor::randn(0f32, 1.0, (rows, cols), device)? * (1.0 / (cols as f64).sqrt()))?.to_dtype(DType::BF16)?;
-        let weight_f32 = Some(weight.to_dtype(DType::F32)?);
-        Ok(LinearWeights { weight: Some(weight), weight_f32, bias: None, out_dim: rows, in_dim: cols, label: String::new() })
+        Ok(LinearWeights { weight: Some(weight), bias: None, out_dim: rows, in_dim: cols, label: String::new() })
     }
 
     /// The kernels agree with the tensor path on Unlimited-SVG's real layer sizes, random weights.

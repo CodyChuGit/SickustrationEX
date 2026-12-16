@@ -151,7 +151,10 @@ impl UnlimitedSvg {
             stopped.set(!go);
             go
         };
-        let out = self.model.decode(&self.tokenizer, PROMPT, &[image], vision, &params, Some(&stream))?;
+        let device = self.model.device().clone();
+        let out = crate::core::profile::stage("run.redraw (whole)", &device, || {
+            self.model.decode(&self.tokenizer, PROMPT, &[image], vision, &params, Some(&stream))
+        })?;
         Ok(Redrawn { text: out.text, tokens: out.response_tokens, stopped: stopped.get() })
     }
 }
