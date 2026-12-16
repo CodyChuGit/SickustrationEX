@@ -47,11 +47,15 @@ time from loading to the last token, including the image encoder. Peak VRAM is t
    projection reads the bf16 weight, and the greedy pick runs on the GPU. Last, each weight is kept once (the f32
    copies of the decoder, the head and the bf16 vision copy are gone), the SAM encoder's attention softmax is one
    bit-exact kernel, the MoE routing runs across a block, the greedy pick takes two passes and the weights file is
-   read by several threads. Same machine, same pictures, every SVG byte-identical to the ones here:
+   read by several threads. Same machine, same pictures, every SVG byte-identical to the ones here up to that
+   point. The last column allows rounding changes: every decoder layer of a token runs in one cooperative GPU
+   launch (`kernels/decode_step.cu`) instead of about 110 small ones, and SAM's attention is one TF32 pass
+   (`kernels/sam_flash.cu`). The Neon Drive SVG is still byte-identical; in the city, 7 of 111 elements moved by
+   one unit (no shape or colour changed). `UNLIMITED_SVG_EXACT=1` gives the previous column's bits:
 
    | Picture | Tokens | Here | Cache fix | + MoE kernel | + attention kernel | + norm, shared expert, head kernels | + one copy of each weight, SAM softmax, routing |
    |---|---|---|---|---|---|---|---|
-   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s | 5.2 s, 396/s | 4.1 s, 497/s |
-   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s | 6.6 s, 421/s | 5.4 s, 514/s |
+   | Neon Drive | 2 055 | 392.6 s, 5.2/s | 30.1 s, 68/s | 19.5 s, 105/s | 10.2–11.4 s, 180–202/s | 5.2 s, 396/s | 4.1 s, 497/s | 3.5 s, 584/s |
+   | Perspective city | 2 784 | 464.7 s, 6.0/s | 48.4 s, 58/s | 30.8 s, 90/s | 19.0 s, 146/s | 6.6 s, 421/s | 5.4 s, 514/s | 4.6 s, 605/s |
 
    Peak VRAM was about 21.3 GB until the last step and is now 10.2 GB; loading went from about 2.4 s to 1.7 s.
