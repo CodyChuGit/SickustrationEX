@@ -119,7 +119,7 @@ mod cuda {
         address,
         ptx::{OPS_DECODE, SAM_FLASH, SAM_SOFTMAX},
     };
-    use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg, sys::CUfunction_attribute_enum};
+    use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg};
     use candle_core::{CudaDevice, CudaStorage, DType, Device, Shape, Storage, op::BackpropOp};
 
     const MODULE: &str = "unlimited_svg_ops_decode";
@@ -297,13 +297,9 @@ mod cuda {
         })
     }
 
-    /// Head size the one-pass attention kernel is built for, its query rows and threads per block
-    /// and its dynamic shared memory: two padded 64-key tiles and the block's padded query rows
-    /// (`SHARED_FLOATS` in the kernel).
+    /// Head size the one-pass attention kernel is built for, and its query and key tile.
     const FLASH_HEAD_DIM: usize = 64;
-    const FLASH_QUERY_ROWS: usize = 128;
-    const FLASH_THREADS: u32 = 256;
-    const FLASH_SHARED_BYTES: u32 = ((2 * 64 + 128) * 68 * 4) as u32;
+    const FLASH_TILE: usize = 64;
 
     pub(super) fn sam_flash_attention(q: &Tensor, k: &Tensor, v: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
         let Device::Cuda(_) = q.device() else { return Ok(None) };
@@ -324,11 +320,7 @@ mod cuda {
         };
         let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
         let (seq_i, kh_i, kw_i, has_bias) = (seq as i32, kh as i32, kw as i32, i32::from(rh.is_some()));
-        let config = LaunchConfig {
-            grid_dim: (seq.div_ceil(FLASH_QUERY_ROWS) as u32, heads as u32, 1),
-            block_dim: (FLASH_THREADS, 1, 1),
-            shared_mem_bytes: FLASH_SHARED_BYTES,
-        };
+        let config = LaunchConfig { grid_dim: (seq.div_ceil(FLASH_TILE) as u32, heads as u32, 1), block_dim: (128, 1, 1), shared_mem_bytes: 0 };
         with_f32(&q, |device, q_in| {
             // Without a bias the kernel never reads `rh` or `rw`; the queries stand in for them.
             let rh = rh.as_ref().unwrap_or(&q);
@@ -340,11 +332,6 @@ mod cuda {
                             // SAFETY: every element is written by the kernel below before it is read.
                             let mut out = unsafe { device.alloc::<f32>(heads * seq * dim)? };
                             let func = device.get_or_load_custom_func("sam_flash_attention", "unlimited_svg_sam_flash", SAM_FLASH)?;
-                            // More than the default 48 KB of shared memory has to be asked for.
-                            func.set_attribute(
-                                CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                                FLASH_SHARED_BYTES as i32,
-                            )?;
                             let stream = device.cuda_stream();
                             let mut launch = stream.launch_builder(&func);
                             launch
@@ -361,8 +348,7 @@ mod cuda {
                                 .arg(&mut out);
                             profile::kernel("kernel.sam_flash", &Device::Cuda(device.clone()), || {
                                 // SAFETY: the arguments match `sam_flash_attention`; `q_in`, `k_in`,
-                                // `v_in` and `out` hold `heads × seq × 64` floats, the block has the
-                                // threads and shared memory the kernel is built for, the grid covers
+                                // `v_in` and `out` hold `heads × seq × 64` floats, the grid covers
                                 // every query row once and the kernel skips rows and keys past
                                 // `seq`; with a bias, `rh_in` holds `heads × seq × kh` and `rw_in`
                                 // `heads × seq × kw` floats with kh × kw = seq.
