@@ -1037,7 +1037,7 @@ impl DeepseekOcrModel {
         let mut guard = self.prompt_guard(&mut cache);
 
         let prefill_timer = Timer::new("decode.prefill");
-        let prefill = crate::core::profile::stage("run.prefill (vision + prompt)", self.device(), || {
+        let prefill = crate::core::profile::stage("run.prefill (prompt pass)", self.device(), || {
             self.forward(
                 Some(input_ids),
                 None,
@@ -1104,6 +1104,7 @@ impl DeepseekOcrModel {
             let next_logits =
                 decode.logits.get(0).context("decode logits missing batch dimension")?.get(0).context("decode logits missing timestep")?;
             crate::core::profile::floor(&device)?;
+            crate::core::profile::settle()?;
             current =
                 crate::core::profile::stage("decode.pick_token", &device, || select_token_id(&next_logits, &options, &context_tokens, &mut rng))?;
 
@@ -1449,7 +1450,7 @@ fn compute_image_embeddings(model: &DeepseekOcrModel, owned_inputs: &[OwnedVisio
     }
     let refs: Vec<Option<VisionInput<'_>>> = owned_inputs.iter().map(|owned| Some(owned.as_ref())).collect();
     trace!("Computing image embeddings for {} image(s)...", refs.len());
-    let outputs = model.compute_image_embeddings(&refs);
+    let outputs = profile::stage("run.vision (SAM, CLIP, projector)", model.device(), || model.compute_image_embeddings(&refs));
     match &outputs {
         Ok(values) => {
             let tokens_total: u64 = values.iter().map(|tensor| tensor.shape().dims().first().copied().unwrap_or(0) as u64).sum();

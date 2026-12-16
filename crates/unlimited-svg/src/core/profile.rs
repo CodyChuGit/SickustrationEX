@@ -1,16 +1,35 @@
 //! Where decoding spends its time, stage by stage, when `UNLIMITED_SVG_PROFILE` is set.
 //!
-//! Each stage waits for the GPU before and after it runs, so the times are real but the run is
-//! slower than normal. With the variable unset every stage runs untimed and unsynchronised.
+//! `UNLIMITED_SVG_PROFILE=1`: each stage, and each launch of our kernels, waits for the GPU
+//! before and after it runs, so the times are real but the run is slower than normal and small
+//! stages carry the cost of the wait.
+//!
+//! `UNLIMITED_SVG_PROFILE=gpu`: only the whole run and each whole decode step wait for the GPU;
+//! our kernels are timed on the GPU itself with events, without stopping the launches from
+//! queueing up, so the run keeps its normal pace. A step's time minus its kernels' is Candle's
+//! own operations and the gaps between launches.
+//!
+//! With the variable unset every stage runs untimed and unsynchronised.
 
 use anyhow::Result;
 use candle_core::Device;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("UNLIMITED_SVG_PROFILE").is_some_and(|value| !value.is_empty() && value != "0"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Off,
+    Synced,
+    Gpu,
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("UNLIMITED_SVG_PROFILE").ok().as_deref() {
+        None | Some("" | "0") => Mode::Off,
+        Some("gpu") => Mode::Gpu,
+        Some(_) => Mode::Synced,
+    })
 }
 
 /// A stage's name, its total time and how many times it ran.
@@ -21,16 +40,7 @@ fn totals() -> &'static Mutex<Vec<Row>> {
     TOTALS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// Runs `work` as the stage `name`, timing it when profiling is on.
-pub fn stage<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
-    if !enabled() {
-        return work();
-    }
-    device.synchronize()?;
-    let started = Instant::now();
-    let out = work()?;
-    device.synchronize()?;
-    let took = started.elapsed();
+fn add(name: &'static str, took: Duration) {
     if let Ok(mut totals) = totals().lock() {
         match totals.iter_mut().find(|(stage, _, _)| *stage == name) {
             Some(entry) => {
@@ -40,6 +50,90 @@ pub fn stage<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Resu
             None => totals.push((name, took, 1)),
         }
     }
+}
+
+/// Runs one launch of our kernels as `name`: timed like a stage with `UNLIMITED_SVG_PROFILE=1`,
+/// on the GPU with events with `UNLIMITED_SVG_PROFILE=gpu`.
+pub fn kernel<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    match mode() {
+        Mode::Off => work(),
+        Mode::Synced => stage(name, device, work),
+        Mode::Gpu => gpu::kernel(name, device, work),
+    }
+}
+
+/// Adds the GPU-timed kernels that have finished to the totals; with `UNLIMITED_SVG_PROFILE=gpu`
+/// call it now and then (once a decode step) so the pending events stay few.
+pub fn settle() -> Result<()> {
+    if mode() == Mode::Gpu { gpu::settle() } else { Ok(()) }
+}
+
+#[cfg(feature = "cuda")]
+mod gpu {
+    use super::{Device, Duration, Mutex, OnceLock, Result, add};
+    use candle_core::cuda_backend::cudarc::driver::{CudaEvent, sys::CUevent_flags};
+
+    type Pending = Vec<(&'static str, CudaEvent, CudaEvent)>;
+
+    fn pending() -> &'static Mutex<Pending> {
+        static PENDING: OnceLock<Mutex<Pending>> = OnceLock::new();
+        PENDING.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub(super) fn kernel<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Device::Cuda(device) = device else { return work() };
+        let stream = device.cuda_stream();
+        let start = stream.record_event(Some(CUevent_flags::CU_EVENT_DEFAULT))?;
+        let out = work()?;
+        let end = stream.record_event(Some(CUevent_flags::CU_EVENT_DEFAULT))?;
+        if let Ok(mut pending) = pending().lock() {
+            pending.push((name, start, end));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn settle() -> Result<()> {
+        let done = match pending().lock() {
+            Ok(mut pending) => std::mem::take(&mut *pending),
+            Err(_) => return Ok(()),
+        };
+        for (name, start, end) in done {
+            let ms = start.elapsed_ms(&end)?;
+            add(name, Duration::from_secs_f64(f64::from(ms.max(0.0)) / 1e3));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "cuda"))]
+mod gpu {
+    use super::{Device, Result};
+
+    pub(super) fn kernel<T>(_name: &'static str, _device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        work()
+    }
+
+    pub(super) fn settle() -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `work` as the stage `name`, timing it when profiling is on.
+pub fn stage<T>(name: &'static str, device: &Device, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let timed = match mode() {
+        Mode::Off => false,
+        Mode::Synced => true,
+        Mode::Gpu => name.starts_with("run.") || name.starts_with("decode.step"),
+    };
+    if !timed {
+        return work();
+    }
+    device.synchronize()?;
+    let started = Instant::now();
+    let out = work()?;
+    device.synchronize()?;
+    let took = started.elapsed();
+    add(name, took);
     Ok(out)
 }
 
@@ -51,6 +145,9 @@ pub fn floor(device: &Device) -> Result<()> {
 /// The stage totals so far, slowest first, one line each; empty when profiling is off.
 /// Reading them starts the next count from zero.
 pub fn take_report() -> String {
+    if let Err(error) = settle() {
+        return format!("could not read the GPU timings: {error}\n");
+    }
     let Ok(mut totals) = totals().lock() else {
         return String::new();
     };

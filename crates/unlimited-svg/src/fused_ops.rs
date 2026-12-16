@@ -87,6 +87,7 @@ pub fn sam_bias_softmax(scores: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale
 #[allow(unsafe_code)]
 mod cuda {
     use super::{Result, Tensor};
+    use crate::core::profile;
     use crate::fused_moe::cuda::{
         address,
         ptx::{OPS_DECODE, SAM_SOFTMAX},
@@ -146,10 +147,13 @@ mod cuda {
                     let func = device.get_or_load_custom_func("rms_norm_f32", MODULE, OPS_DECODE)?;
                     let mut launch = stream.launch_builder(&func);
                     launch.arg(&x_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut norm);
-                    // SAFETY: the arguments match `rms_norm_f32`; `x_in` and `norm` hold
-                    // `rows × n` floats, one block per row, and `w` addresses `n` bf16 values
-                    // owned by `weight`.
-                    unsafe { launch.launch(config) }?;
+                    profile::kernel("kernel.norm", &Device::Cuda(device.clone()), || {
+                        // SAFETY: the arguments match `rms_norm_f32`; `x_in` and `norm` hold
+                        // `rows × n` floats, one block per row, and `w` addresses `n` bf16 values
+                        // owned by `weight`.
+                        unsafe { launch.launch(config) }?;
+                        Ok(())
+                    })?;
                     None
                 }
                 Some(delta) => {
@@ -159,10 +163,13 @@ mod cuda {
                         let func = device.get_or_load_custom_func("add_rms_norm_f32", MODULE, OPS_DECODE)?;
                         let mut launch = stream.launch_builder(&func);
                         launch.arg(&x_in).arg(&delta_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut sum).arg(&mut norm);
-                        // SAFETY: the arguments match `add_rms_norm_f32`; `x_in`, `delta_in`,
-                        // `sum` and `norm` hold `rows × n` floats, one block per row, and `w`
-                        // addresses `n` bf16 values owned by `weight`.
-                        unsafe { launch.launch(config) }?;
+                        profile::kernel("kernel.add_norm", &Device::Cuda(device.clone()), || {
+                            // SAFETY: the arguments match `add_rms_norm_f32`; `x_in`, `delta_in`,
+                            // `sum` and `norm` hold `rows × n` floats, one block per row, and `w`
+                            // addresses `n` bf16 values owned by `weight`.
+                            unsafe { launch.launch(config) }?;
+                            Ok(())
+                        })?;
                         Ok(Some(sum))
                     })?;
                     let Some(sum) = found else { return Ok(None) };
@@ -196,11 +203,14 @@ mod cuda {
             launch.arg(&x_in).arg(&in_i).arg(&w).arg(&rows_i).arg(&mut out);
             let config =
                 LaunchConfig { grid_dim: ((rows as u32).div_ceil(WARPS), 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: (in_dim * 4) as u32 };
-            // SAFETY: the arguments match `gemv_rows_bf16`; `x_in` holds `in_dim` floats, `w`
-            // addresses a `rows × in_dim` bf16 weight owned by `weight` (8-byte aligned, `in_dim`
-            // a multiple of 4, as `row_dot` needs), `out` holds `rows` floats and the shared
-            // memory fits.
-            unsafe { launch.launch(config) }?;
+            profile::kernel("kernel.gemv_row", &Device::Cuda(device.clone()), || {
+                // SAFETY: the arguments match `gemv_rows_bf16`; `x_in` holds `in_dim` floats, `w`
+                // addresses a `rows × in_dim` bf16 weight owned by `weight` (8-byte aligned, `in_dim`
+                // a multiple of 4, as `row_dot` needs), `out` holds `rows` floats and the shared
+                // memory fits.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
             Ok(Some(wrap(out, device, (1, rows))))
         })
     }
@@ -243,11 +253,14 @@ mod cuda {
                     let stream = device.cuda_stream();
                     let mut launch = stream.launch_builder(&func);
                     launch.arg(&scores_in).arg(&rh_in).arg(&rw_in).arg(&keys_i).arg(&kh_i).arg(&kw_i).arg(&scale).arg(&has_bias).arg(&mut out);
-                    // SAFETY: the arguments match `sam_bias_softmax`; `scores_in` and `out` hold
-                    // `total_rows × keys` floats, one block per row; with a bias, `rh_in` holds
-                    // `total_rows × kh` and `rw_in` `total_rows × kw` floats; each thread keeps at
-                    // most 16 values, as checked above, and the block fits its 1024 shared floats.
-                    unsafe { launch.launch(config) }?;
+                    profile::kernel("kernel.sam_softmax", &Device::Cuda(device.clone()), || {
+                        // SAFETY: the arguments match `sam_bias_softmax`; `scores_in` and `out` hold
+                        // `total_rows × keys` floats, one block per row; with a bias, `rh_in` holds
+                        // `total_rows × kh` and `rw_in` `total_rows × kw` floats; each thread keeps at
+                        // most 16 values, as checked above, and the block fits its 1024 shared floats.
+                        unsafe { launch.launch(config) }?;
+                        Ok(())
+                    })?;
                     Ok(Some(out))
                 })
             })?;
@@ -268,9 +281,12 @@ mod cuda {
             let mut launch = stream.launch_builder(&func);
             launch.arg(&values).arg(&n_i).arg(&mut out);
             let config = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
-            // SAFETY: the arguments match `argmax_f32`; `values` holds `n` floats, `out` one int,
-            // and the block has the 1024 threads its shared arrays are sized for.
-            unsafe { launch.launch(config) }?;
+            profile::kernel("kernel.argmax", &Device::Cuda(device.clone()), || {
+                // SAFETY: the arguments match `argmax_f32`; `values` holds `n` floats, `out` one int,
+                // and the block has the 1024 threads its shared arrays are sized for.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
             let picked = stream.clone_dtoh(&out)?;
             Ok(Some(picked.first().and_then(|&index| usize::try_from(index).ok())))
         })

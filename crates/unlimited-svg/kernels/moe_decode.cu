@@ -12,42 +12,74 @@
 #include "common.cuh"
 
 // One block. Softmax over the expert logits, then greedy top-k (ties go to the lower index).
+// The exponentials, the division and the search run across the block; the sum of the
+// exponentials and of the picked weights stay in one thread, in expert and pick order, so the
+// weights are the same bits a one-thread loop gives.
 extern "C" __global__ void moe_route(const float* x, const uint16_t* gate, int experts, int hidden, int topk,
                                      int norm_topk, float scale, int* out_idx, float* out_weight) {
     extern __shared__ float shared[];
     float* xs = shared;
     float* scores = shared + hidden;
+    __shared__ float scratch[WARP];
+    __shared__ float total;
     load_shared(xs, x, hidden);
+    const int lane = threadIdx.x & (WARP - 1);
     const int warp = threadIdx.x / WARP;
     const int warps = blockDim.x / WARP;
     for (int e = warp; e < experts; e += warps) {
         const float logit = row_dot(gate + (size_t)e * hidden, xs, hidden);
-        if ((threadIdx.x & (WARP - 1)) == 0) scores[e] = logit;
+        if (lane == 0) scores[e] = logit;
     }
     __syncthreads();
-    if (threadIdx.x != 0) return;
-    float max_logit = scores[0];
-    for (int e = 1; e < experts; ++e) max_logit = fmaxf(max_logit, scores[e]);
-    float total = 0.0f;
-    for (int e = 0; e < experts; ++e) {
-        scores[e] = expf(scores[e] - max_logit);
-        total += scores[e];
+    float local_max = NEG_INF;
+    for (int e = threadIdx.x; e < experts; e += blockDim.x) local_max = fmaxf(local_max, scores[e]);
+    const float max_logit = block_reduce<true>(local_max, scratch);
+    for (int e = threadIdx.x; e < experts; e += blockDim.x) scores[e] = expf(scores[e] - max_logit);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sum = 0.0f;
+        for (int e = 0; e < experts; ++e) sum += scores[e];
+        total = sum;
     }
-    for (int e = 0; e < experts; ++e) scores[e] /= total;
+    __syncthreads();
+    for (int e = threadIdx.x; e < experts; e += blockDim.x) scores[e] /= total;
+    __syncthreads();
+    if (warp != 0) return;
     float picked = 0.0f;
     for (int k = 0; k < topk; ++k) {
+        // Each lane's best untaken expert (first on a tie), then the warp's.
+        float best_value = -1.0f;
         int best = -1;
-        for (int e = 0; e < experts; ++e)
-            if (scores[e] >= 0.0f && (best < 0 || scores[e] > scores[best])) best = e;
-        out_idx[k] = best;
-        out_weight[k] = scores[best];
-        picked += scores[best];
-        scores[best] = -1.0f;  // taken
+        for (int e = lane; e < experts; e += WARP) {
+            const float v = scores[e];
+            if (v >= 0.0f && (best < 0 || v > best_value)) {
+                best_value = v;
+                best = e;
+            }
+        }
+        for (int offset = WARP / 2; offset > 0; offset >>= 1) {
+            const float other_value = __shfl_xor_sync(0xffffffffu, best_value, offset);
+            const int other = __shfl_xor_sync(0xffffffffu, best, offset);
+            const bool better = other >= 0 && (best < 0 || other_value > best_value || (other_value == best_value && other < best));
+            if (better) {
+                best_value = other_value;
+                best = other;
+            }
+        }
+        if (lane == 0) {
+            out_idx[k] = best;
+            out_weight[k] = scores[best];
+            picked += scores[best];
+            scores[best] = -1.0f;  // taken
+        }
+        __syncwarp();
     }
-    for (int k = 0; k < topk; ++k) {
-        float w = out_weight[k];
-        if (norm_topk && topk > 1) w /= picked + 1e-20f;
-        out_weight[k] = w * scale;
+    if (lane == 0) {
+        for (int k = 0; k < topk; ++k) {
+            float w = out_weight[k];
+            if (norm_topk && topk > 1) w /= picked + 1e-20f;
+            out_weight[k] = w * scale;
+        }
     }
 }
 

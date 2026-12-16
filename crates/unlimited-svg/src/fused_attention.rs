@@ -228,7 +228,7 @@ mod cuda {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: (hidden * 4) as u32,
         };
-        profile::stage("kernel.attn_qkv", x.device(), || {
+        profile::kernel("kernel.attn_qkv", x.device(), || {
             // SAFETY: arguments match `gemv_bf16`; `x_in` holds `hidden` floats, `table.qkv` holds
             // three addresses of `width × hidden` bf16 weights owned by `weights`, `qkv` holds
             // `3 × width` floats, and the shared memory fits.
@@ -249,7 +249,7 @@ mod cuda {
             block_dim: (head_dim as u32, 1, 1),
             shared_mem_bytes: ((2 * head_dim + CHUNK) * 4) as u32,
         };
-        profile::stage("kernel.attn_partial", x.device(), || {
+        profile::kernel("kernel.attn_partial", x.device(), || {
             // SAFETY: arguments match `attn_partial`; the cache buffers are `heads × capacity ×
             // head_dim` f32 with `past` rows written (with no cache `past` is 0 and they are never
             // read), `cos_in`/`sin_in` hold `rope_dim` floats, `partial` holds `heads × chunks ×
@@ -262,7 +262,7 @@ mod cuda {
         let mut launch = stream.launch_builder(&combine);
         launch.arg(&partial).arg(&chunks_i).arg(&mut mixed);
         let config = LaunchConfig { grid_dim: (heads as u32, 1, 1), block_dim: (head_dim as u32, 1, 1), shared_mem_bytes: 0 };
-        profile::stage("kernel.attn_combine", x.device(), || {
+        profile::kernel("kernel.attn_combine", x.device(), || {
             // SAFETY: arguments match `attn_combine`; `partial` was filled for every chunk of every
             // head above, and `mixed` holds `width` floats.
             unsafe { launch.launch(config) }?;
@@ -273,7 +273,7 @@ mod cuda {
         launch.arg(&mixed).arg(&width_i).arg(&table.o).arg(&hidden_i).arg(&one).arg(&mut out);
         let config =
             LaunchConfig { grid_dim: ((hidden as u32).div_ceil(WARPS), 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: (width * 4) as u32 };
-        profile::stage("kernel.attn_o", x.device(), || {
+        profile::kernel("kernel.attn_o", x.device(), || {
             // SAFETY: arguments match `gemv_bf16`; `mixed` holds `width` floats, `table.o` holds the
             // address of the `hidden × width` bf16 output weight, and `out` holds `hidden` floats.
             unsafe { launch.launch(config) }?;
