@@ -421,7 +421,7 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
     ),
     (
         "aiRedrawModelFolder",
-        "The downloaded Unlimited-SVG model that Object › Image Trace › AI Redraw runs on this computer, on an NVIDIA graphics card when this build supports one; empty uses the newest copy in the Hugging Face cache.",
+        "The downloaded Unlimited-SVG model that Object › AI Redraw runs on this computer, on an NVIDIA graphics card when this build supports one; empty uses the newest copy in the Hugging Face cache.",
     ),
     (
         "aiRedrawCreativity",

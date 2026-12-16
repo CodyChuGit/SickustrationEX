@@ -302,6 +302,8 @@ pub(crate) fn why_off(app: &VectorcraftApp, id: &str) -> Option<Option<String>> 
     }
     if let Some(c) = vectorcraft_engine::find_command(id) {
         return match (c.enabled)(&app.session) {
+            // AI Redraw needs an image or Image Trace object selected; agents may name one by id.
+            Ok(()) if id == crate::ai_redraw_runs::COMMAND => (!crate::ai_redraw_runs::has_target(app)).then(|| Some("select an image".into())),
             Ok(()) if matches!(id, "graph.setData" | "graph.setType" | "graph.column" | "graph.marker") => {
                 (!vectorcraft_engine::has_graph_selection(&app.session)).then(|| Some("select a graph".into()))
             }

@@ -5631,6 +5631,48 @@ fn the_task_bar_opens_concept_to_vector_for_a_selected_image() {
     assert!(!actions.is_empty() && !actions.contains(&"Concept to Vector"), "{actions:?}");
 }
 
+/// A 40 × 20 PNG, as `file.place` takes it in `dataBase64`.
+fn wide_png() -> String {
+    let raw = (0..40 * 20).flat_map(|i| if i % 40 < 20 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let img = craft_image_codecs::Image::from_raw(40, 20, craft_image_codecs::ChannelLayout::Rgba, craft_image_codecs::SampleType::U8, raw).unwrap();
+    vectorcraft_format::base64_encode(
+        &craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap(),
+    )
+}
+
+/// AI Redraw (its menu items, the right-click menu's and its shortcut) is on for a selected image
+/// and off for a rectangle, which it can't redraw.
+#[test]
+fn ai_redraw_is_offered_for_a_selected_image_only() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    app.session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    app.select_tool("selection");
+    app.run("file.place", json!({"name": "wide.png", "dataBase64": wide_png(), "link": false, "at": [200, 150]})).unwrap();
+    assert!(crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND));
+    app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    assert!(!crate::menus::enabled(&app, crate::ai_redraw_runs::COMMAND), "dimmed for a rectangle");
+}
+
+/// AI Redraw a Picture with no document open places the picture in a new document whose artboard
+/// takes the picture's size, and redraws it in its place in one undo step.
+#[test]
+fn ai_redraw_a_picture_places_and_redraws_it_in_a_new_document() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    assert!(app.session.active().is_none());
+    let svg = "<svg viewBox=\"0 0 40 20\"><rect width=\"20\" height=\"20\"/></svg>";
+    let p = json!({"name": "wide.png", "dataBase64": wide_png(), "svg": svg});
+    let r = app.run(crate::ai_redraw_runs::REDRAW_PICTURE, p).unwrap();
+    let st = app.session.active().expect("a new document");
+    let redraw = st.doc.node(vectorcraft_doc::NodeId(r["id"].as_u64().unwrap())).unwrap();
+    assert_eq!(redraw.name.as_deref(), Some("AI Redraw"));
+    let board = st.doc.artboards[0].rect;
+    assert!((board.width() / board.height() - 2.0).abs() < 0.01, "the artboard takes the 2:1 picture's shape: {board:?}");
+    app.run("edit.undo", json!({})).unwrap();
+    let mut images = 0;
+    app.session.active().unwrap().doc.walk(|n| images += usize::from(matches!(n.kind, vectorcraft_doc::NodeKind::Image(_))));
+    assert_eq!(images, 1, "undo brings the picture back");
+}
+
 /// A selected group's Contextual Task Bar offers Ungroup and Isolate. While an opacity mask is
 /// edited, when Enter Isolation Mode is off, a group in the mask art gets Ungroup without Isolate.
 #[test]

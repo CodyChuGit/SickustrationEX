@@ -1074,6 +1074,12 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "",
         "{} show a crop box on the selected image (tool `cropImage`): it starts on the part over the image's artboard; drag its handles or inside it, then Enter or the Control bar's Apply crops the image to it (object.cropImage {rect, ppi?}: ppi when a resolution that changes the image's pixels is set, and for a turned or skewed image its own when none is and it can be cropped to it), Escape or Cancel leaves it as it is, both back to the Selection tool. tool.setOption {key: \"rect\", value: [x, y, width, height]} sets the box; {key: \"ppi\", value: 1 to 2400 and at most the selected image's own resolution (300 for a linked image), or null for the image's own} the cropped image's resolution; {key: \"reference\", value: 0 to 8, left to right and top to bottom; 4, the center, by default} the point the Control bar's X and Y name and its W and H resize about; {key: \"linked\", value: true or false (default false)} whether W and H keep the box's proportions. → {tool}; a tool that cannot be chosen returns the error",
     ),
+    (
+        "ui.aiRedrawPicture",
+        "AI Redraw a Picture…",
+        "",
+        "{path?: a picture file (png, jpg, webp, gif, bmp, tif), name?, dataBase64?: its bytes instead of a path, keepImage?, creativity?, svg?: as imageTrace.aiRedraw takes them} File › AI Redraw a Picture… (also the Home screen's first card): place the picture embedded, centred in the view of the active document, or in a new document whose artboard takes the picture's size when none is open; select it and redraw it with imageTrace.aiRedraw, off the UI thread in the app → as imageTrace.aiRedraw's run in the app ({background: true, status}), or its result where no thread can run it; without a file, pick one first → {pending: \"fileDialog\"} (null when no file dialog can be shown)",
+    ),
     ("effect.applyLast", "Apply Last Effect", "Cmd+Shift+E", "{}"),
     (
         "pathfinder.repeat",

@@ -134,6 +134,7 @@ pub fn context_items(app: &VectorcraftApp) -> Vec<Node> {
         }
         // One image or unexpanded Image Trace object; left out otherwise, as the menu leaves out
         // every command that can't run.
+        v.push(c("AI Redraw", crate::ai_redraw_runs::COMMAND));
         v.push(c("Concept to Vector…", crate::panels::concept_vector::OPEN));
         v.extend([c("Make Guides", "view.guides.make"), Sep, sub("Transform", transform_items())]);
         if intertwine.is_none() {

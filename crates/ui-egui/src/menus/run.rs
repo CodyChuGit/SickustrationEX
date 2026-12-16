@@ -842,6 +842,7 @@ fn run_ui_part6(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
         crate::panels::concept_vector::OPEN => crate::panels::concept_vector::open(app),
         crate::panels::concept_vector::GENERATE => crate::panels::concept_vector::generate_run(app),
         crate::panels::concept_vector::CANCEL => Ok(crate::panels::concept_vector::cancel_run(app)),
+        crate::ai_redraw_runs::REDRAW_PICTURE => crate::ai_redraw_runs::redraw_picture(app, p),
         "ui.cropImage" if !selected_image(app, |_| true) => Err("select an image".into()),
         "ui.cropImage" => app.try_select_tool(vectorcraft_tools::cropimage::ID).map(|()| json!({"tool": app.session.tool_id()})),
         "ui.paramDialog" => param_dialog(app, p),

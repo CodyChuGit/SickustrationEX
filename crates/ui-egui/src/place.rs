@@ -1305,7 +1305,7 @@ fn control_bar_several(app: &mut VectorcraftApp, ui: &mut egui::Ui, images: &Sev
 }
 
 /// The Control bar for the one selected image: its file name, colour mode and effective
-/// resolution, Embed or Unembed, Edit Original (a linked file), Image Trace, Mask, Crop Image and
+/// resolution, AI Redraw, Embed or Unembed, Edit Original (a linked file), Image Trace, Mask, Crop Image and
 /// Remove Background, each a ranked row that leaves a shrinking bar whole. While the Crop Image
 /// tool is in use, the bar shows the file name, colour mode and resolution only, and the tool's
 /// cropping options follow them. For several selected images and nothing else, the bar shows
@@ -1351,6 +1351,8 @@ pub fn control_bar_details(app: &mut VectorcraftApp, ui: &mut egui::Ui) -> bool 
     if app.session.tool_id() == vectorcraft_tools::cropimage::ID {
         return true;
     }
+    // AI Redraw, the app's headline feature, leads the image's actions.
+    Row::new().fit_rank(rank::GROUP).show(ui, |ui, _| crate::ai_redraw_runs::button(app, ui));
     for action in LinkAction::shown(linked, is_dcs_image(app, id)) {
         let at = if *action == LinkAction::EditOriginal { rank::DETAIL } else { rank::GROUP };
         Row::new().fit_rank(at).show(ui, |ui, _| {

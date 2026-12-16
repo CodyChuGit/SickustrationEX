@@ -198,6 +198,10 @@ fn body(app: &mut VectorcraftApp, ui: &mut Ui, first: Option<&Node>, n_sel: usiz
         section(tl!("Anchor Point")).show(ui, |ui, _| crate::chrome::anchor_buttons(app, ui, anchors));
     }
     section(tl!("Quick Actions")).show(ui, |ui, _| {
+        // AI Redraw, the app's headline feature, leads an image's and a trace's Quick Actions.
+        if is_image || crate::panels::image_trace::selected_trace(app).is_some() {
+            crate::ai_redraw_runs::button(app, ui);
+        }
         if is_image {
             crate::panels::image_trace::trace_button(app, ui);
         }

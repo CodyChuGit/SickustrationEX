@@ -19,6 +19,10 @@ const TEMPLATES: [&str; 6] = ["Letter", "A4", "Web 1920×1080", "Phone 390×844"
 /// custom size and units. No preset in `TEMPLATES` has this name.
 const NEW_DIALOG_CARD: &str = "file.newDialog";
 
+/// The id of the first card, AI Redraw a Picture…, which picks a picture and redraws it with AI. No preset in
+/// `TEMPLATES` has this name.
+const AI_REDRAW_CARD: &str = "ui.aiRedrawPicture";
+
 /// The icons of the three `community::link_urls` links, in their order.
 const LINK_ICONS: [&str; 3] = ["globe", "external-link", "git-branch"];
 
@@ -35,10 +39,16 @@ pub(super) fn home(app: &mut VectorcraftApp, ui: &mut Ui, rect: egui::Rect) {
             RecentFile::new(path, name)
         })
         .collect();
-    let mut templates: Vec<Template> = TEMPLATES
-        .iter()
-        .filter_map(|name| vectorcraft_engine::cmd::newdoc::find(&app.session, name))
-        .map(|s| Template::new(s.name.clone(), s.name.clone(), s.size_label()).page(s.width, s.height))
+    // AI Redraw, SickustrationEX's headline feature, is the first card: it picks a picture, places it in a new
+    // document sized to it and redraws it with AI (`ui.aiRedrawPicture`).
+    let redraw = Template::new(AI_REDRAW_CARD, tl!("AI Redraw a Picture…"), tl!("Picture to vectors"));
+    let mut templates: Vec<Template> = std::iter::once(redraw)
+        .chain(
+            TEMPLATES
+                .iter()
+                .filter_map(|name| vectorcraft_engine::cmd::newdoc::find(&app.session, name))
+                .map(|s| Template::new(s.name.clone(), s.name.clone(), s.size_label()).page(s.width, s.height)),
+        )
         .collect();
     templates.push(Template::new(NEW_DIALOG_CARD, tl!("More Settings"), tl!("Custom size and units")));
     let mut links = vec![];
@@ -107,6 +117,7 @@ fn run_action(app: &mut VectorcraftApp, action: StartAction) {
         StartAction::Open => run(app, "file.open", json!({})),
         // A failure is reported to the user there.
         StartAction::OpenRecent(path) => drop(crate::io::open_reporting(app, &path.to_string_lossy())),
+        StartAction::UseTemplate(name) if name == AI_REDRAW_CARD => run(app, crate::ai_redraw_runs::REDRAW_PICTURE, json!({})),
         StartAction::UseTemplate(name) if name == NEW_DIALOG_CARD => run(app, "file.newDialog", json!({})),
         StartAction::UseTemplate(name) => run(app, "file.new", json!({ "preset": name })),
         StartAction::ClearRecent => run(app, "file.clearRecent", json!({})),

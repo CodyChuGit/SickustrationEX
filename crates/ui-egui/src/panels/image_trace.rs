@@ -611,11 +611,13 @@ pub(crate) fn preset_dropdown(app: &mut VectorcraftApp, ui: &mut Ui, traced_with
     }
 }
 
-/// The Control bar for one selected Image Trace object: its preset, view, the Image Trace panel
+/// The Control bar for one selected Image Trace object: AI Redraw, its preset, view, the Image Trace panel
 /// and Expand, each a group that leaves the bar whole when it is short of room → whether it is one.
 pub(crate) fn control_bar(app: &mut VectorcraftApp, ui: &mut Ui) -> bool {
     let Some((preset, view)) = selected_trace(app) else { return false };
     Divider::vertical().show(ui);
+    // The traced image can be redrawn with AI too: the redraw takes the trace's place.
+    Row::new().fit_rank(rank::GROUP).show(ui, |ui, _| crate::ai_redraw_runs::button(app, ui));
     Row::new().fit_rank(rank::GROUP).show(ui, |ui, _| {
         Field::new(tl!("Preset")).show(ui, |ui, _| preset_dropdown(app, ui, &preset));
     });
