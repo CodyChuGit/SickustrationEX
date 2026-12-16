@@ -14,8 +14,8 @@ cuda = ["candle-core/cuda", "candle-nn/cuda"]
 
 [dependencies]
 anyhow = "1"
-candle-core = { version = "0.9", default-features = false }
-candle-nn = { version = "0.9", default-features = false }
+candle-core = { version = "0.11", default-features = false }
+candle-nn = { version = "0.11", default-features = false }
 image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
