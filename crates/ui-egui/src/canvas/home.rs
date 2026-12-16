@@ -41,7 +41,7 @@ pub(super) fn home(app: &mut VectorcraftApp, ui: &mut Ui, rect: egui::Rect) {
         .collect();
     // AI Redraw, SickustrationEX's headline feature, is the first card: it picks a picture, places it in a new
     // document sized to it and redraws it with AI (`ui.aiRedrawPicture`).
-    let redraw = Template::new(AI_REDRAW_CARD, tl!("AI Redraw a Picture…"), tl!("Picture to editable vector art"));
+    let redraw = Template::new(AI_REDRAW_CARD, tl!("AI Redraw a Picture…"), tl!("Picture to vectors"));
     let mut templates: Vec<Template> = std::iter::once(redraw)
         .chain(
             TEMPLATES
