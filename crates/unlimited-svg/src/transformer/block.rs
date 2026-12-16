@@ -108,11 +108,13 @@ impl<'a> TransformerBlock<'a> {
     ) -> Result<BlockOutput> {
         let residual = hidden_states;
         let device = hidden_states.device();
-        let (_, normed) = profile::stage("layer.norms+residuals", device, || {
-            add_rms_norm(residual, None, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps)
-        })?;
+        // The prompt pass runs these layers too, over every prompt token at once: time it apart.
+        let prompt = hidden_states.dims().get(1).is_some_and(|&tokens| tokens > 1);
+        let (norms, attention) = if prompt { ("prefill.norms+residuals", "prefill.attention") } else { ("layer.norms+residuals", "layer.attention") };
+        let (_, normed) =
+            profile::stage(norms, device, || add_rms_norm(residual, None, &self.weights.input_layernorm.weight, self.cfg.rms_norm_eps))?;
 
-        let (attn_out, present_cache) = profile::stage("layer.attention", device, || {
+        let (attn_out, present_cache) = profile::stage(attention, device, || {
             attention_forward(
                 &normed,
                 &self.weights.attention,
@@ -121,7 +123,7 @@ impl<'a> TransformerBlock<'a> {
             )
             .context("attention forward failed")
         })?;
-        let (hidden_states, normed) = profile::stage("layer.norms+residuals", device, || {
+        let (hidden_states, normed) = profile::stage(norms, device, || {
             add_rms_norm(residual, Some(&attn_out), &self.weights.post_attention_layernorm.weight, self.cfg.rms_norm_eps)
         })?;
         let residual = &hidden_states;
@@ -133,13 +135,18 @@ impl<'a> TransformerBlock<'a> {
                 MlpWeights::Moe(moe) => (run_moe(layer_idx, &normed.to_dtype(DType::F32)?, moe, self.cfg)?.hidden_states.to_dtype(DType::F32)?, None),
             }
         } else {
-            let stage = if matches!(self.weights.mlp, MlpWeights::Moe(_)) { "layer.moe" } else { "layer.dense_mlp" };
+            let stage = match (matches!(self.weights.mlp, MlpWeights::Moe(_)), prompt) {
+                (true, false) => "layer.moe",
+                (true, true) => "prefill.moe",
+                (false, false) => "layer.dense_mlp",
+                (false, true) => "prefill.dense_mlp",
+            };
             let MlpForwardOutput { hidden_states, aux_loss } =
                 profile::stage(stage, device, || mlp_forward(layer_idx, &normed, &self.weights.mlp, self.cfg).context("mlp forward failed"))?;
             (hidden_states, aux_loss)
         };
 
-        let output = profile::stage("layer.norms+residuals", device, || add_stable(residual, &mlp_hidden).context("residual add (mlp)"))?;
+        let output = profile::stage(norms, device, || add_stable(residual, &mlp_hidden).context("residual add (mlp)"))?;
         let present = if use_cache { present_cache } else { None };
         Ok(BlockOutput { hidden_states: output, present_key_value: present, aux_loss })
     }
@@ -610,15 +617,15 @@ fn apply_linear(input: &Tensor, weights: &LinearWeights) -> Result<Tensor> {
     let input2d = input.reshape((leading, in_dim))?.contiguous()?;
     let proj = {
         let weight = weights.weight.as_ref().context("float linear weight missing")?;
-        // Decode carries F32 activations: use the F32 copy made at load instead of casting
-        // the whole matrix again on every token.
-        let weight = match &weights.weight_f32 {
-            Some(w_f32) if input2d.dtype() == DType::F32 => w_f32.clone(),
-            _ if weight.dtype() != input2d.dtype() => weight.to_dtype(input2d.dtype())?,
-            _ => weight.clone(),
-        };
-        let weight = weight.contiguous()?;
-        input2d.matmul(&transpose(&weight, 0, 1)?)?
+        match one_row_bf16(&input2d, weight)? {
+            Some(proj) => proj,
+            None => {
+                // Widening bf16 to f32 is exact, so casting here matches keeping an f32 copy.
+                let weight = if weight.dtype() != input2d.dtype() { weight.to_dtype(input2d.dtype())? } else { weight.clone() };
+                let weight = weight.contiguous()?;
+                input2d.matmul(&transpose(&weight, 0, 1)?)?
+            }
+        }
     };
     let proj = if let Some(bias) = &weights.bias {
         let bias = if bias.dtype() != proj.dtype() { bias.to_dtype(proj.dtype())? } else { bias.clone() };
@@ -628,6 +635,15 @@ fn apply_linear(input: &Tensor, weights: &LinearWeights) -> Result<Tensor> {
     };
     proj.reshape(dims[..dims.len() - 1].iter().copied().chain(std::iter::once(out_dim)).collect::<Vec<_>>())
         .context("failed to reshape linear output")
+}
+
+/// One f32 row times a bf16 weight through our kernel, which reads the weight as it is stored,
+/// or `None` where the kernel does not apply.
+fn one_row_bf16(input2d: &Tensor, weight: &Tensor) -> Result<Option<Tensor>> {
+    if input2d.dims()[0] != 1 || input2d.dtype() != DType::F32 || weight.dtype() != DType::BF16 {
+        return Ok(None);
+    }
+    crate::fused_ops::linear_row(input2d, weight)
 }
 
 fn apply_linear_f32_then_cast(input: &Tensor, weights: &LinearWeights, out_dtype: DType) -> Result<Tensor> {
@@ -668,9 +684,13 @@ fn apply_linear_f32_keep(input: &Tensor, weights: &LinearWeights) -> Result<Tens
     let proj = {
         let weight = weights.weight.as_ref().context("float linear weight missing")?;
         let x = input2d.to_dtype(DType::F32)?;
-        let w = if let Some(w_f32) = &weights.weight_f32 { w_f32.clone() } else { weight.to_dtype(DType::F32)? };
-        let w = w.contiguous()?;
-        x.matmul(&transpose(&w, 0, 1)?)?
+        match one_row_bf16(&x, weight)? {
+            Some(proj) => proj,
+            None => {
+                let w = weight.to_dtype(DType::F32)?.contiguous()?;
+                x.matmul(&transpose(&w, 0, 1)?)?
+            }
+        }
     };
 
     let proj = if let Some(bias) = &weights.bias {

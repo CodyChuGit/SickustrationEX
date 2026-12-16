@@ -63,6 +63,7 @@ pub fn attention(x: &Tensor, weights: &AttentionWeights, cfg: &DeepseekV2Config,
 #[allow(unsafe_code)]
 mod cuda {
     use super::{AttentionWeights, DeepseekV2Config, KvCacheChunk, KvCacheEntry, Result, Step, Tensor};
+    use crate::core::profile;
     use crate::fused_moe::cuda::{address, ptx::ATTN_DECODE};
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg};
     use candle_core::{CudaStorage, DType, Device, Storage, op::BackpropOp};
@@ -227,10 +228,13 @@ mod cuda {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: (hidden * 4) as u32,
         };
-        // SAFETY: arguments match `gemv_bf16`; `x_in` holds `hidden` floats, `table.qkv` holds
-        // three addresses of `width × hidden` bf16 weights owned by `weights`, `qkv` holds
-        // `3 × width` floats, and the shared memory fits.
-        unsafe { launch.launch(config) }?;
+        profile::kernel("kernel.attn_qkv", x.device(), || {
+            // SAFETY: arguments match `gemv_bf16`; `x_in` holds `hidden` floats, `table.qkv` holds
+            // three addresses of `width × hidden` bf16 weights owned by `weights`, `qkv` holds
+            // `3 × width` floats, and the shared memory fits.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let partial_fn = device.get_or_load_custom_func("attn_partial", MODULE, ATTN_DECODE)?;
         let mut launch = stream.launch_builder(&partial_fn);
@@ -245,27 +249,36 @@ mod cuda {
             block_dim: (head_dim as u32, 1, 1),
             shared_mem_bytes: ((2 * head_dim + CHUNK) * 4) as u32,
         };
-        // SAFETY: arguments match `attn_partial`; the cache buffers are `heads × capacity ×
-        // head_dim` f32 with `past` rows written (with no cache `past` is 0 and they are never
-        // read), `cos_in`/`sin_in` hold `rope_dim` floats, `partial` holds `heads × chunks ×
-        // (head_dim + 2)` floats, `k_out`/`v_out` hold `width`, and the shared memory fits.
-        unsafe { launch.launch(config) }?;
+        profile::kernel("kernel.attn_partial", x.device(), || {
+            // SAFETY: arguments match `attn_partial`; the cache buffers are `heads × capacity ×
+            // head_dim` f32 with `past` rows written (with no cache `past` is 0 and they are never
+            // read), `cos_in`/`sin_in` hold `rope_dim` floats, `partial` holds `heads × chunks ×
+            // (head_dim + 2)` floats, `k_out`/`v_out` hold `width`, and the shared memory fits.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let combine = device.get_or_load_custom_func("attn_combine", MODULE, ATTN_DECODE)?;
         let mut launch = stream.launch_builder(&combine);
         launch.arg(&partial).arg(&chunks_i).arg(&mut mixed);
         let config = LaunchConfig { grid_dim: (heads as u32, 1, 1), block_dim: (head_dim as u32, 1, 1), shared_mem_bytes: 0 };
-        // SAFETY: arguments match `attn_combine`; `partial` was filled for every chunk of every
-        // head above, and `mixed` holds `width` floats.
-        unsafe { launch.launch(config) }?;
+        profile::kernel("kernel.attn_combine", x.device(), || {
+            // SAFETY: arguments match `attn_combine`; `partial` was filled for every chunk of every
+            // head above, and `mixed` holds `width` floats.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
 
         let mut launch = stream.launch_builder(&gemv);
         launch.arg(&mixed).arg(&width_i).arg(&table.o).arg(&hidden_i).arg(&one).arg(&mut out);
         let config =
             LaunchConfig { grid_dim: ((hidden as u32).div_ceil(WARPS), 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: (width * 4) as u32 };
-        // SAFETY: arguments match `gemv_bf16`; `mixed` holds `width` floats, `table.o` holds the
-        // address of the `hidden × width` bf16 output weight, and `out` holds `hidden` floats.
-        unsafe { launch.launch(config) }?;
+        profile::kernel("kernel.attn_o", x.device(), || {
+            // SAFETY: arguments match `gemv_bf16`; `mixed` holds `width` floats, `table.o` holds the
+            // address of the `hidden × width` bf16 output weight, and `out` holds `hidden` floats.
+            unsafe { launch.launch(config) }?;
+            Ok(())
+        })?;
         drop(cache_guards);
 
         let wrap = |slice: CudaSlice<f32>, shape: &[usize]| {
@@ -286,8 +299,7 @@ mod tests {
 
     fn linear(rows: usize, cols: usize, device: &Device) -> Result<LinearWeights> {
         let weight = (Tensor::randn(0f32, 1.0, (rows, cols), device)? * (1.0 / (cols as f64).sqrt()))?.to_dtype(DType::BF16)?;
-        let weight_f32 = Some(weight.to_dtype(DType::F32)?);
-        Ok(LinearWeights { weight: Some(weight), weight_f32, bias: None, out_dim: rows, in_dim: cols, label: String::new() })
+        Ok(LinearWeights { weight: Some(weight), bias: None, out_dim: rows, in_dim: cols, label: String::new() })
     }
 
     /// The kernels agree with the tensor path at the model's real sizes, after a cache that has

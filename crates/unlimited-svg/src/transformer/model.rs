@@ -38,7 +38,6 @@ pub struct DeepseekLanguageModel {
     final_layernorm: Tensor,
     final_layernorm_f32: Option<Tensor>,
     lm_head_weight: Option<Tensor>,
-    lm_head_weight_f32: Option<Tensor>,
     lm_out_dim: usize,
     lm_in_dim: usize,
 }
@@ -62,7 +61,6 @@ impl DeepseekLanguageModel {
             final_layernorm: weights.final_layernorm.weight,
             final_layernorm_f32: None,
             lm_head_weight: weights.lm_head_weight,
-            lm_head_weight_f32: None,
             lm_out_dim: weights.lm_out_dim,
             lm_in_dim: weights.lm_in_dim,
         }
@@ -76,9 +74,8 @@ impl DeepseekLanguageModel {
         self.transformer_weights.as_ref()
     }
 
-    pub fn set_output_weights_f32(&mut self, norm: Tensor, lm_head: Tensor) {
+    pub fn set_output_norm_f32(&mut self, norm: Tensor) {
         self.final_layernorm_f32 = Some(norm);
-        self.lm_head_weight_f32 = Some(lm_head);
     }
 
     #[doc(hidden)]
@@ -187,7 +184,8 @@ impl DeepseekLanguageModel {
                 {
                     return Ok(logits);
                 }
-                let w_f32 = if let Some(w) = &self.lm_head_weight_f32 { w.clone() } else { w.to_dtype(DType::F32)? };
+                // Widening bf16 to f32 is exact, so this matches keeping an f32 copy.
+                let w_f32 = w.to_dtype(DType::F32)?;
                 Ok(flat_f32.matmul(&w_f32.transpose(0, 1)?)?)
             } else {
                 Ok(flat.matmul(&w.transpose(0, 1)?)?)

@@ -3,14 +3,13 @@ use std::fmt::{self, Write as _};
 
 use crate::config::DeepseekV2Config;
 use anyhow::{Context, Result, ensure};
-use candle_core::{DType, Tensor};
+use candle_core::Tensor;
 use candle_nn::VarBuilder;
 
 /// Fully connected layer weights captured directly from safetensors via [`VarBuilder`].
 #[derive(Clone)]
 pub struct LinearWeights {
     pub weight: Option<Tensor>,
-    pub weight_f32: Option<Tensor>,
     pub bias: Option<Tensor>,
     pub out_dim: usize,
     pub in_dim: usize,
@@ -33,13 +32,12 @@ impl LinearWeights {
     fn load(vb: &VarBuilder, out_dim: usize, in_dim: usize, bias: bool) -> Result<Self> {
         let label = qualified_name(vb, "weight");
         let weight = vb.get((out_dim, in_dim), "weight").with_context(|| format!("missing linear weight `{label}`"))?.contiguous()?;
-        let weight_f32 = if matches!(weight.dtype(), DType::F16 | DType::BF16) { Some(weight.to_dtype(DType::F32)?.contiguous()?) } else { None };
         let bias = if bias && vb.contains_tensor("bias") {
             Some(vb.get(out_dim, "bias").with_context(|| format!("missing linear bias `{}`", qualified_name(vb, "bias")))?.contiguous()?)
         } else {
             None
         };
-        Ok(Self { weight: Some(weight), weight_f32, bias, out_dim, in_dim, label })
+        Ok(Self { weight: Some(weight), bias, out_dim, in_dim, label })
     }
 }
 

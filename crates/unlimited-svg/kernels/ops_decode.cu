@@ -10,6 +10,8 @@
 
 #include "common.cuh"
 
+#define ARGMAX_THREADS 256
+
 __device__ __forceinline__ float widen(uint16_t bits) {
     return __uint_as_float(static_cast<uint32_t>(bits) << 16);
 }
@@ -66,23 +68,8 @@ __device__ __forceinline__ bool beats(float a, int ia, float b, int ib) {
     return a > b || (a == b && ia < ib);
 }
 
-// One block. The index of the largest finite value, the first on a tie, or -1 when none is
-// finite, as the CPU pick does.
-extern "C" __global__ void argmax_f32(const float* values, int n, int* out) {
-    __shared__ float best_value[1024];
-    __shared__ int best_index[1024];
-    float value = 0.0f;
-    int index = -1;
-    for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        const float v = values[i];
-        if (isfinite(v) && beats(v, i, value, index)) {
-            value = v;
-            index = i;
-        }
-    }
-    best_value[threadIdx.x] = value;
-    best_index[threadIdx.x] = index;
-    __syncthreads();
+// The best (value, index) of a block's threads, into thread 0's slot.
+__device__ void block_best(float* best_value, int* best_index) {
     for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             const float v = best_value[threadIdx.x + stride];
@@ -94,5 +81,49 @@ extern "C" __global__ void argmax_f32(const float* values, int n, int* out) {
         }
         __syncthreads();
     }
+}
+
+// The index of the largest finite value, the first on a tie, or -1 when none is finite, as the
+// CPU pick does, in two launches: argmax_blocks finds each block's best over `per_block`
+// values, then argmax_final (one block) the best of those.
+extern "C" __global__ void argmax_blocks(const float* values, int n, int per_block, float* block_value, int* block_index) {
+    __shared__ float best_value[ARGMAX_THREADS];
+    __shared__ int best_index[ARGMAX_THREADS];
+    float value = 0.0f;
+    int index = -1;
+    const int begin = blockIdx.x * per_block;
+    const int end = min(n, begin + per_block);
+    for (int i = begin + threadIdx.x; i < end; i += blockDim.x) {
+        const float v = values[i];
+        if (isfinite(v) && beats(v, i, value, index)) {
+            value = v;
+            index = i;
+        }
+    }
+    best_value[threadIdx.x] = value;
+    best_index[threadIdx.x] = index;
+    __syncthreads();
+    block_best(best_value, best_index);
+    if (threadIdx.x == 0) {
+        block_value[blockIdx.x] = best_value[0];
+        block_index[blockIdx.x] = best_index[0];
+    }
+}
+
+extern "C" __global__ void argmax_final(const float* block_value, const int* block_index, int blocks, int* out) {
+    __shared__ float best_value[ARGMAX_THREADS];
+    __shared__ int best_index[ARGMAX_THREADS];
+    float value = 0.0f;
+    int index = -1;
+    for (int b = threadIdx.x; b < blocks; b += blockDim.x) {
+        if (beats(block_value[b], block_index[b], value, index)) {
+            value = block_value[b];
+            index = block_index[b];
+        }
+    }
+    best_value[threadIdx.x] = value;
+    best_index[threadIdx.x] = index;
+    __syncthreads();
+    block_best(best_value, best_index);
     if (threadIdx.x == 0) out[0] = best_index[0];
 }

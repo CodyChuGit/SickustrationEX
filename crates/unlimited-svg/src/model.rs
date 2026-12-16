@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use tokenizers::Tokenizer;
 use tracing::trace;
 
+use crate::core::profile;
 use crate::core::{
     benchmark::Timer,
     inference::{DecodeOutcome, DecodeParameters, VisionSettings, normalize_text},
@@ -40,10 +41,6 @@ fn cast_dtype(tensor: &Tensor, dtype: DType, context_msg: &'static str) -> Resul
 
 fn cast_dtype_owned(tensor: Tensor, dtype: DType, context_msg: &'static str) -> Result<Tensor> {
     if tensor.dtype() == dtype { Ok(tensor) } else { tensor.to_dtype(dtype).context(context_msg) }
-}
-
-fn select_f32<'a, T>(dtype: DType, native: &'a T, f32: Option<&'a T>) -> &'a T {
-    if dtype == DType::F32 { f32.unwrap_or(native) } else { native }
 }
 
 fn low_precision_compute_dtype(dtype: DType) -> DType {
@@ -281,10 +278,10 @@ pub struct DeepseekOcrModel {
     cfg: Arc<DeepseekOcrConfig>,
     language: DeepseekLanguageModel,
     projector_cfg: Arc<ProjectorConfig>,
+    /// The projector and the vision encoders, in f32 when the decoder is in bf16 or f16: the
+    /// picture is read at full precision, so only that copy is kept.
     projector: ImageProjector,
-    projector_f32: Option<ImageProjector>,
     vision: Box<VisionModules>,
-    vision_f32: Option<Box<VisionModules>>,
     device: Device,
     dtype: DType,
     weights_path: PathBuf,
@@ -420,15 +417,16 @@ impl<'a> VisionContext<'a> {
 
     fn compute_global(&self, input: &VisionInput<'_>, newline: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
         let global = self.prepare_image_tensor(input.global).context("invalid global image tensor")?;
-        let sam_global = self.vision.sam.forward(&global).context("sam forward (global)")?;
-        let clip_global = self.vision.clip.forward(&global, Some(&sam_global)).context("clip forward (global)")?;
+        let sam_global = profile::stage("vision.sam", self.device, || self.vision.sam.forward(&global).context("sam forward (global)"))?;
+        let clip_global =
+            profile::stage("vision.clip", self.device, || self.vision.clip.forward(&global, Some(&sam_global)).context("clip forward (global)"))?;
         let global_pre = self
             .build_clip_sam_tokens(&clip_global, &sam_global)
             .context("concat global clip+sam tokens")?
             .contiguous()
             .context("global pre tokens not contiguous")?;
-        let global_post =
-            self.projector.project(&global_pre).context("project global features")?.contiguous().context("global post tokens not contiguous")?;
+        let global_post = profile::stage("vision.projector", self.device, || self.projector.project(&global_pre).context("project global features"))?;
+        let global_post = global_post.contiguous().context("global post tokens not contiguous")?;
         let global_tokens =
             self.format_global_tokens(&global_post, newline).context("format global tokens")?.contiguous().context("global tokens not contiguous")?;
         Ok((global_pre, global_post, global_tokens))
@@ -476,8 +474,9 @@ impl<'a> VisionContext<'a> {
     }
 
     fn process_patch_batch(&self, batch: &Tensor) -> Result<(Tensor, Tensor)> {
-        let sam_local = self.vision.sam.forward(batch).context("sam forward (local)")?;
-        let clip_local = self.vision.clip.forward(batch, Some(&sam_local)).context("clip forward (local)")?;
+        let sam_local = profile::stage("vision.sam", self.device, || self.vision.sam.forward(batch).context("sam forward (local)"))?;
+        let clip_local =
+            profile::stage("vision.clip", self.device, || self.vision.clip.forward(batch, Some(&sam_local)).context("clip forward (local)"))?;
         let local_pre = self
             .build_clip_sam_tokens(&clip_local, &sam_local)
             .context("concat local clip+sam tokens")?
@@ -533,26 +532,24 @@ impl DeepseekOcrModel {
         self.vision.as_ref()
     }
 
-    fn vision_modules_f32(&self) -> Option<&VisionModules> {
-        self.vision_f32.as_deref()
-    }
-
-    fn projector_for_dtype(&self, dtype: DType) -> &ImageProjector {
-        select_f32(dtype, &self.projector, self.projector_f32.as_ref())
+    fn projector_for_dtype(&self, _dtype: DType) -> &ImageProjector {
+        &self.projector
     }
 
     /// Load the model from its `config.json` and its single `.safetensors` weights file.
     ///
-    /// The weights file is read once into memory and every tensor is converted to `dtype` and
-    /// moved to `device` as it is taken; low-precision models also keep f32 copies of the
-    /// vision towers, the projector and the output head, which is how the upstream port keeps
-    /// their results close to the reference.
+    /// The weights file is read once into memory, in parallel pieces, and every tensor is
+    /// converted to `dtype` and moved to `device` as it is taken; low-precision models keep the
+    /// vision towers and the projector in f32 instead, as the picture is read at full precision.
     pub fn load(config_path: &Path, weights_path: &Path, device: Device, dtype: DType) -> Result<Self> {
         let cfg = load_ocr_config(Some(config_path))?;
-        let bytes = std::fs::read(weights_path).with_context(|| format!("failed to read weights at {}", weights_path.display()))?;
-        let vb = VarBuilder::from_buffered_safetensors(bytes, dtype, &device)
-            .with_context(|| format!("failed to parse weights at {}", weights_path.display()))?;
-        Self::from_var_builder(cfg, &vb, device, dtype, weights_path.to_path_buf())
+        let bytes = profile::stage("load.read file", &device, || read_in_parallel(weights_path, 256 << 20))
+            .with_context(|| format!("failed to read weights at {}", weights_path.display()))?;
+        profile::stage("load.build model", &device, || {
+            let vb = VarBuilder::from_buffered_safetensors(bytes, dtype, &device)
+                .with_context(|| format!("failed to parse weights at {}", weights_path.display()))?;
+            Self::from_var_builder(cfg, &vb, device.clone(), dtype, weights_path.to_path_buf())
+        })
     }
 
     /// Build the model from `cfg` and weights `vb` gives in `dtype` on `device`.
@@ -571,13 +568,7 @@ impl DeepseekOcrModel {
                 .context("failed to load f32 final layernorm weight")?
                 .to_dtype(DType::F32)?
                 .contiguous()?;
-            let lm_head_f32 = vb_f32
-                .pp("lm_head")
-                .get((language_cfg.vocab_size, language_cfg.hidden_size), "weight")
-                .context("failed to load f32 lm_head weight")?
-                .to_dtype(DType::F32)?
-                .contiguous()?;
-            language.set_output_weights_f32(norm_f32, lm_head_f32);
+            language.set_output_norm_f32(norm_f32);
         }
         let projector_cfg = Arc::new(cfg.resolved_projector_config().context("projector configuration missing")?);
         ensure!(
@@ -586,30 +577,14 @@ impl DeepseekOcrModel {
             projector_cfg.n_embed,
             language.config().hidden_size
         );
-        let projector = ImageProjector::load(vb, projector_cfg.as_ref()).context("failed to load image projector")?;
-        let (projector_f32, vision_f32) = if low_precision {
-            let projector_f32 = ImageProjector::load(&vb_f32, projector_cfg.as_ref()).context("failed to load f32 image projector")?;
-            let sam = SamBackbone::new(cfg.as_ref(), &vb_f32.pp("model").pp("sam_model")).context("failed to load f32 SAM backbone")?;
-            let clip = ClipVisionModel::load(cfg.as_ref(), &vb_f32.pp("model").pp("vision_model")).context("failed to load f32 CLIP vision model")?;
-            (Some(projector_f32), Some(Box::new(VisionModules { sam, clip })))
-        } else {
-            (None, None)
-        };
-        let sam = SamBackbone::new(cfg.as_ref(), &vb.pp("model").pp("sam_model")).context("failed to load SAM backbone")?;
-        let clip = ClipVisionModel::load(cfg.as_ref(), &vb.pp("model").pp("vision_model")).context("failed to load CLIP vision model")?;
+        // The picture is always read in f32 (`low_precision_compute_dtype`), so a bf16 or f16
+        // model keeps its vision weights in f32 only.
+        let vision_vb = if low_precision { &vb_f32 } else { vb };
+        let projector = ImageProjector::load(vision_vb, projector_cfg.as_ref()).context("failed to load image projector")?;
+        let sam = SamBackbone::new(cfg.as_ref(), &vision_vb.pp("model").pp("sam_model")).context("failed to load SAM backbone")?;
+        let clip = ClipVisionModel::load(cfg.as_ref(), &vision_vb.pp("model").pp("vision_model")).context("failed to load CLIP vision model")?;
 
-        Ok(Self {
-            cfg,
-            language,
-            projector_cfg,
-            projector,
-            projector_f32,
-            vision: Box::new(VisionModules { sam, clip }),
-            vision_f32,
-            device,
-            dtype,
-            weights_path,
-        })
+        Ok(Self { cfg, language, projector_cfg, projector, vision: Box::new(VisionModules { sam, clip }), device, dtype, weights_path })
     }
 
     /// Access the currently loaded configuration.
@@ -706,7 +681,11 @@ impl DeepseekOcrModel {
         };
 
         let computed_embeddings = if image_embeddings.is_none() {
-            if let Some(inputs) = vision_inputs { Some(self.compute_image_embeddings(inputs)?) } else { None }
+            if let Some(inputs) = vision_inputs {
+                Some(crate::core::profile::stage("prefill.vision", self.device(), || self.compute_image_embeddings(inputs))?)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -740,8 +719,7 @@ impl DeepseekOcrModel {
 
     pub fn compute_image_embeddings(&self, inputs: &[Option<VisionInput<'_>>]) -> Result<Vec<Tensor>> {
         let compute_dtype = low_precision_compute_dtype(self.dtype);
-        let vision_native = self.vision_modules();
-        let vision = select_f32(compute_dtype, vision_native, self.vision_modules_f32());
+        let vision = self.vision_modules();
         let projector = self.projector_for_dtype(compute_dtype);
         let ctx = VisionContext::new_with_dtype(self, vision, projector, compute_dtype);
         let hidden = ctx.hidden_size();
@@ -810,9 +788,9 @@ impl DeepseekOcrModel {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn compute_vision_debug_features(&self, input: &VisionInput<'_>) -> Result<VisionDebugFeatures> {
-        let vision_dtype = self.dtype;
+        let vision_dtype = low_precision_compute_dtype(self.dtype);
         let vision_modules = &self.vision;
-        let global = self.prepare_image_tensor(input.global).context("invalid global image tensor")?;
+        let global = prepare_image_tensor_for_device(input.global, self.device(), vision_dtype).context("invalid global image tensor")?;
         let (sam_global_raw, sam_trace_global_raw) = vision_modules.sam.forward_with_trace(&global).context("sam forward (global)")?;
         let sam_global = sam_global_raw.contiguous().context("sam global not contiguous")?;
         let sam_global = cast_dtype_owned(sam_global, vision_dtype, "sam global dtype cast failed")?;
@@ -858,7 +836,7 @@ impl DeepseekOcrModel {
         let mut local_sam_trace_opt = None;
 
         if let Some(patches) = input.patches {
-            let patches = self.prepare_image_tensor(patches).context("invalid patch tensor")?;
+            let patches = prepare_image_tensor_for_device(patches, self.device(), vision_dtype).context("invalid patch tensor")?;
             let (patch_batch, _c, _h, _w) = patches.shape().dims4().context("patch tensor must be 4D")?;
             if patch_batch > 0 {
                 let (sam_local_raw, sam_trace_local_raw) = vision_modules.sam.forward_with_trace(&patches).context("sam forward (local)")?;
@@ -921,13 +899,9 @@ impl DeepseekOcrModel {
 
     fn process_vision_input_full(&self, input: &VisionInput<'_>) -> Result<VisionProcessArtifacts> {
         let dtype = low_precision_compute_dtype(self.dtype);
-        let vision = select_f32(dtype, self.vision.as_ref(), self.vision_modules_f32());
+        let vision = self.vision_modules();
         let projector = self.projector_for_dtype(dtype);
         VisionContext::new_with_dtype(self, vision, projector, dtype).process_input_full(input)
-    }
-
-    fn prepare_image_tensor(&self, tensor: &Tensor) -> Result<Tensor> {
-        prepare_image_tensor_for_device(tensor, self.device(), self.dtype())
     }
 
     /// Construct normalized tensors for a single multimodal example.
@@ -1065,17 +1039,19 @@ impl DeepseekOcrModel {
         let mut guard = self.prompt_guard(&mut cache);
 
         let prefill_timer = Timer::new("decode.prefill");
-        let prefill = self.forward(
-            Some(input_ids),
-            None,
-            options.attention_mask,
-            options.position_ids,
-            options.images_seq_mask,
-            options.image_inputs,
-            options.image_embeddings,
-            Some(guard.cache()),
-            true,
-        )?;
+        let prefill = crate::core::profile::stage("run.prefill (prompt pass)", self.device(), || {
+            self.forward(
+                Some(input_ids),
+                None,
+                options.attention_mask,
+                options.position_ids,
+                options.images_seq_mask,
+                options.image_inputs,
+                options.image_embeddings,
+                Some(guard.cache()),
+                true,
+            )
+        })?;
         prefill_timer.finish(|event| {
             event.add_field("prompt_tokens", seq_len as u64);
             event.add_field("has_image_mask", options.images_seq_mask.is_some());
@@ -1129,6 +1105,8 @@ impl DeepseekOcrModel {
             })?;
             let next_logits =
                 decode.logits.get(0).context("decode logits missing batch dimension")?.get(0).context("decode logits missing timestep")?;
+            crate::core::profile::floor(&device)?;
+            crate::core::profile::settle()?;
             current =
                 crate::core::profile::stage("decode.pick_token", &device, || select_token_id(&next_logits, &options, &context_tokens, &mut rng))?;
 
@@ -1464,6 +1442,37 @@ fn prepare_vision_inputs(
     result
 }
 
+/// The whole file at `path`, read by several threads at once, each from its own handle: one
+/// reader leaves a fast SSD, or the file cache, mostly idle.
+fn read_in_parallel(path: &Path, piece: usize) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = usize::try_from(std::fs::metadata(path)?.len()).context("weights file too large for this machine")?;
+    let mut bytes = vec![0u8; len];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let pieces: Vec<(usize, &mut [u8])> = bytes.chunks_mut(piece.max(1)).enumerate().map(|(i, part)| (i * piece.max(1), part)).collect();
+    let queue = std::sync::Mutex::new(pieces);
+    std::thread::scope(|scope| -> Result<()> {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| -> Result<()> {
+                    let mut file = std::fs::File::open(path)?;
+                    loop {
+                        let next = queue.lock().map_err(|_| anyhow::anyhow!("weights reader poisoned"))?.pop();
+                        let Some((offset, piece)) = next else { return Ok(()) };
+                        file.seek(SeekFrom::Start(offset as u64))?;
+                        file.read_exact(piece)?;
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().map_err(|_| anyhow::anyhow!("weights reader panicked"))??;
+        }
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
 fn compute_image_embeddings(model: &DeepseekOcrModel, owned_inputs: &[OwnedVisionInput]) -> Result<Vec<Tensor>> {
     let timer = Timer::new("vision.compute_embeddings");
     if owned_inputs.is_empty() {
@@ -1474,7 +1483,7 @@ fn compute_image_embeddings(model: &DeepseekOcrModel, owned_inputs: &[OwnedVisio
     }
     let refs: Vec<Option<VisionInput<'_>>> = owned_inputs.iter().map(|owned| Some(owned.as_ref())).collect();
     trace!("Computing image embeddings for {} image(s)...", refs.len());
-    let outputs = model.compute_image_embeddings(&refs);
+    let outputs = profile::stage("run.vision (SAM, CLIP, projector)", model.device(), || model.compute_image_embeddings(&refs));
     match &outputs {
         Ok(values) => {
             let tokens_total: u64 = values.iter().map(|tensor| tensor.shape().dims().first().copied().unwrap_or(0) as u64).sum();
@@ -1601,4 +1610,21 @@ fn build_image_placeholders(
 
     anyhow::ensure!(placeholders.len() == expected_tokens, "placeholder count {} does not match expected {}", placeholders.len(), expected_tokens);
     Ok(placeholders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_in_parallel;
+
+    /// Read in pieces by several threads, the file comes back whole and in order, with a last
+    /// piece shorter than the rest.
+    #[test]
+    fn the_weights_file_reads_back_whole_in_pieces() {
+        let path = std::env::temp_dir().join(format!("unlimited-svg-read-{}", std::process::id()));
+        let data: Vec<u8> = (0..10_007u32).map(|i| (i.wrapping_mul(31) >> 3) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let read = read_in_parallel(&path, 997).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(read == data, "the pieces land where they were read from");
+    }
 }

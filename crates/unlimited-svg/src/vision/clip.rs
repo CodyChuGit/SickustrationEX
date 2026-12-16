@@ -298,7 +298,7 @@ fn load_linear(vb: &VarBuilder, out_dim: usize, in_dim: usize, bias: bool) -> Re
     let weight = vb.get((out_dim, in_dim), "weight").with_context(|| "missing linear weight")?.contiguous()?;
     let bias =
         if bias && vb.contains_tensor("bias") { Some(vb.get(out_dim, "bias").with_context(|| "missing linear bias")?.contiguous()?) } else { None };
-    Ok(LinearWeights { weight: Some(weight), weight_f32: None, bias, out_dim, in_dim, label })
+    Ok(LinearWeights { weight: Some(weight), bias, out_dim, in_dim, label })
 }
 
 fn adapt_position_embedding(table: &Tensor, target_tokens: usize) -> Result<Tensor> {

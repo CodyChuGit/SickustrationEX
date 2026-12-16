@@ -162,15 +162,17 @@ impl SamBackbone {
             x = x.add(&pos)?;
         }
 
+        let device = x.device().clone();
         for block in &self.blocks {
             x = block.forward(&x)?;
         }
 
         let x = x.permute((0, 3, 1, 2))?.contiguous().context("sam transformer output permute not contiguous")?;
 
-        let x = self.neck.forward(&x).map_err(|err| anyhow!("neck forward failed: {err}"))?;
-
-        let x = self.downsample.forward(x).map_err(|err| anyhow!("downsample forward failed: {err}"))?;
+        let x = crate::core::profile::stage("sam.neck+downsample", &device, || {
+            let x = self.neck.forward(&x).map_err(|err| anyhow!("neck forward failed: {err}"))?;
+            self.downsample.forward(x).map_err(|err| anyhow!("downsample forward failed: {err}"))
+        })?;
 
         Ok(x)
     }
@@ -450,19 +452,24 @@ impl SamBlock {
 
     fn forward(&self, input: &Tensor) -> Result<Tensor> {
         let (_batch, height, width, _channels) = input.shape().dims4()?;
+        let device = input.device();
         let normed = self.norm1.forward(input)?;
         let attn_out = if self.window_size > 0 {
-            let (windows, pad_hw) = window_partition(&normed, self.window_size)?;
-            let attn_windows = self.attn.forward(&windows, (self.window_size, self.window_size))?;
-            window_unpartition(&attn_windows, self.window_size, pad_hw, (height, width))?
+            crate::core::profile::stage("sam.attention (windowed)", device, || {
+                let (windows, pad_hw) = window_partition(&normed, self.window_size)?;
+                let attn_windows = self.attn.forward(&windows, (self.window_size, self.window_size))?;
+                window_unpartition(&attn_windows, self.window_size, pad_hw, (height, width))
+            })?
         } else {
-            self.attn.forward(&normed, (height, width))?
+            crate::core::profile::stage("sam.attention (global)", device, || self.attn.forward(&normed, (height, width)))?
         };
 
         let residual = input.add(&attn_out)?;
-        let normed2 = self.norm2.forward(&residual)?;
-        let mlp_out = self.mlp.forward(&normed2)?;
-        Ok(residual.add(&mlp_out)?)
+        crate::core::profile::stage("sam.mlp+norms", device, || {
+            let normed2 = self.norm2.forward(&residual)?;
+            let mlp_out = self.mlp.forward(&normed2)?;
+            Ok(residual.add(&mlp_out)?)
+        })
     }
 }
 
@@ -801,13 +808,25 @@ fn attend(
         while r0 < seq {
             let rn = rows_per_step.min(seq - r0);
             let qs = q.narrow(0, h0, hn)?.narrow(1, r0, rn)?.contiguous()?;
-            let mut scores = qs.matmul(&kt)?.affine(scale, 0.0)?; // (hn, rn, S)
-            if let Some((rel_h, rel_w)) = &bias {
-                let rh = rel_h.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(3)?; // (hn, rn, k_h, 1)
-                let rw = rel_w.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(2)?; // (hn, rn, 1, k_w)
-                scores = scores.add(&rh.broadcast_add(&rw)?.reshape((hn, rn, seq))?)?;
-            }
-            rows.push(softmax(&scores, D::Minus1)?.matmul(&vs)?);
+            let raw = qs.matmul(&kt)?; // (hn, rn, S)
+            let halves = match &bias {
+                Some((rel_h, rel_w)) => Some((rel_h.narrow(0, h0, hn)?.narrow(1, r0, rn)?, rel_w.narrow(0, h0, hn)?.narrow(1, r0, rn)?)),
+                None => None,
+            };
+            // Our kernel does the scale, the bias and the softmax in one pass, to the same bits.
+            let fused = crate::fused_ops::sam_bias_softmax(&raw, halves.as_ref().map(|(rh, rw)| (rh, rw)), scale as f32)?;
+            let probs = match fused {
+                Some(probs) => probs,
+                None => {
+                    let mut scores = raw.affine(scale, 0.0)?;
+                    if let Some((rh, rw)) = &halves {
+                        let bias = rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((hn, rn, seq))?; // (hn, rn, k_h, k_w) flat
+                        scores = scores.add(&bias)?;
+                    }
+                    softmax(&scores, D::Minus1)?
+                }
+            };
+            rows.push(probs.matmul(&vs)?);
             r0 += rn;
         }
         groups.push(Tensor::cat(&rows, 1)?);

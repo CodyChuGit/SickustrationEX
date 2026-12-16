@@ -1,5 +1,6 @@
 //! Our own CUDA kernels for the small steps of decoding around the layers: RMSNorm with its
-//! residual add, the vocabulary projection and the greedy pick of the next token.
+//! residual add, the vocabulary projection and the greedy pick of the next token; and for the
+//! SAM image encoder's attention softmax (`kernels/sam_softmax.cu`).
 //!
 //! Each RMSNorm was a weight cast and six tensor launches, three times a layer, which made the
 //! norms the largest stage of a token once attention and the experts ran fused. The greedy pick
@@ -63,11 +64,34 @@ pub fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
     }
 }
 
+/// The SAM encoder's attention probabilities: `softmax(scores × scale + bias)` over the last
+/// dimension of f32 `scores` (heads, rows, keys) on the GPU, where `bias` gives the relative
+/// position halves (heads, rows, kh) and (heads, rows, kw) with keys = kh × kw. Bit for bit what
+/// the tensor path gives; `None` when the kernel does not apply.
+pub fn sam_bias_softmax(scores: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+    if !crate::fused_moe::wanted() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::sam_bias_softmax(scores, bias, scale)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (scores, bias, scale);
+        Ok(None)
+    }
+}
+
 #[cfg(feature = "cuda")]
 #[allow(unsafe_code)]
 mod cuda {
     use super::{Result, Tensor};
-    use crate::fused_moe::cuda::{address, ptx::OPS_DECODE};
+    use crate::core::profile;
+    use crate::fused_moe::cuda::{
+        address,
+        ptx::{OPS_DECODE, SAM_SOFTMAX},
+    };
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg};
     use candle_core::{CudaDevice, CudaStorage, DType, Device, Shape, Storage, op::BackpropOp};
 
@@ -75,8 +99,10 @@ mod cuda {
     const THREADS: u32 = 256;
     const WARPS: u32 = THREADS / 32;
     const SHARED_LIMIT: usize = 48 * 1024;
-    /// Threads of `argmax_f32`; matches its shared arrays.
-    const PICK_THREADS: u32 = 1024;
+    /// Threads of each argmax block; matches `ARGMAX_THREADS` in the kernel.
+    const PICK_THREADS: u32 = 256;
+    /// Logits each first-pass argmax block looks at.
+    const PICK_PER_BLOCK: usize = 4096;
 
     /// The f32 elements of a contiguous CUDA tensor, run through `work` with its device.
     fn with_f32<T>(x: &Tensor, work: impl FnOnce(&CudaDevice, CudaView<'_, f32>) -> Result<Option<T>>) -> Result<Option<T>> {
@@ -123,10 +149,13 @@ mod cuda {
                     let func = device.get_or_load_custom_func("rms_norm_f32", MODULE, OPS_DECODE)?;
                     let mut launch = stream.launch_builder(&func);
                     launch.arg(&x_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut norm);
-                    // SAFETY: the arguments match `rms_norm_f32`; `x_in` and `norm` hold
-                    // `rows × n` floats, one block per row, and `w` addresses `n` bf16 values
-                    // owned by `weight`.
-                    unsafe { launch.launch(config) }?;
+                    profile::kernel("kernel.norm", &Device::Cuda(device.clone()), || {
+                        // SAFETY: the arguments match `rms_norm_f32`; `x_in` and `norm` hold
+                        // `rows × n` floats, one block per row, and `w` addresses `n` bf16 values
+                        // owned by `weight`.
+                        unsafe { launch.launch(config) }?;
+                        Ok(())
+                    })?;
                     None
                 }
                 Some(delta) => {
@@ -136,10 +165,13 @@ mod cuda {
                         let func = device.get_or_load_custom_func("add_rms_norm_f32", MODULE, OPS_DECODE)?;
                         let mut launch = stream.launch_builder(&func);
                         launch.arg(&x_in).arg(&delta_in).arg(&w).arg(&n_i).arg(&inv_n).arg(&eps).arg(&mut sum).arg(&mut norm);
-                        // SAFETY: the arguments match `add_rms_norm_f32`; `x_in`, `delta_in`,
-                        // `sum` and `norm` hold `rows × n` floats, one block per row, and `w`
-                        // addresses `n` bf16 values owned by `weight`.
-                        unsafe { launch.launch(config) }?;
+                        profile::kernel("kernel.add_norm", &Device::Cuda(device.clone()), || {
+                            // SAFETY: the arguments match `add_rms_norm_f32`; `x_in`, `delta_in`,
+                            // `sum` and `norm` hold `rows × n` floats, one block per row, and `w`
+                            // addresses `n` bf16 values owned by `weight`.
+                            unsafe { launch.launch(config) }?;
+                            Ok(())
+                        })?;
                         Ok(Some(sum))
                     })?;
                     let Some(sum) = found else { return Ok(None) };
@@ -173,12 +205,68 @@ mod cuda {
             launch.arg(&x_in).arg(&in_i).arg(&w).arg(&rows_i).arg(&mut out);
             let config =
                 LaunchConfig { grid_dim: ((rows as u32).div_ceil(WARPS), 1, 1), block_dim: (THREADS, 1, 1), shared_mem_bytes: (in_dim * 4) as u32 };
-            // SAFETY: the arguments match `gemv_rows_bf16`; `x_in` holds `in_dim` floats, `w`
-            // addresses a `rows × in_dim` bf16 weight owned by `weight` (8-byte aligned, `in_dim`
-            // a multiple of 4, as `row_dot` needs), `out` holds `rows` floats and the shared
-            // memory fits.
-            unsafe { launch.launch(config) }?;
+            profile::kernel("kernel.gemv_row", &Device::Cuda(device.clone()), || {
+                // SAFETY: the arguments match `gemv_rows_bf16`; `x_in` holds `in_dim` floats, `w`
+                // addresses a `rows × in_dim` bf16 weight owned by `weight` (8-byte aligned, `in_dim`
+                // a multiple of 4, as `row_dot` needs), `out` holds `rows` floats and the shared
+                // memory fits.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
             Ok(Some(wrap(out, device, (1, rows))))
+        })
+    }
+
+    /// Values the kernel keeps per thread; matches `MAX_PER_THREAD` in `sam_softmax.cu`.
+    const SOFTMAX_PER_THREAD: usize = 16;
+
+    pub(super) fn sam_bias_softmax(scores: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+        let Device::Cuda(_) = scores.device() else { return Ok(None) };
+        let (heads, rows, keys) = scores.dims3()?;
+        // Candle's sum runs on the smallest power of two at least min(1024, keys) threads.
+        let threads = keys.min(1024).next_power_of_two();
+        if keys == 0 || keys > threads * SOFTMAX_PER_THREAD {
+            return Ok(None);
+        }
+        let (rh, rw, kh, kw) = match bias {
+            Some((rh, rw)) => {
+                let (bh, br, kh) = rh.dims3()?;
+                let (wh, wr, kw) = rw.dims3()?;
+                if (bh, br, wh, wr) != (heads, rows, heads, rows) || kh * kw != keys || rh.dtype() != rw.dtype() {
+                    return Ok(None);
+                }
+                (Some(rh.contiguous()?), Some(rw.contiguous()?), kh, kw)
+            }
+            None => (None, None, 1, keys),
+        };
+        let scores = scores.contiguous()?;
+        let total_rows = heads * rows;
+        let (keys_i, kh_i, kw_i, has_bias) = (keys as i32, kh as i32, kw as i32, i32::from(rh.is_some()));
+        let config = LaunchConfig { grid_dim: (total_rows as u32, 1, 1), block_dim: (threads as u32, 1, 1), shared_mem_bytes: 0 };
+        with_f32(&scores, |device, scores_in| {
+            // Without a bias the kernel never reads `rh` or `rw`; the scores stand in for them.
+            let rh = rh.as_ref().unwrap_or(&scores);
+            let rw = rw.as_ref().unwrap_or(&scores);
+            let found = with_f32(rh, |_, rh_in| {
+                with_f32(rw, |_, rw_in| {
+                    // SAFETY: every element is written by the kernel below before it is read.
+                    let mut out = unsafe { device.alloc::<f32>(total_rows * keys)? };
+                    let func = device.get_or_load_custom_func("sam_bias_softmax", "unlimited_svg_sam_softmax", SAM_SOFTMAX)?;
+                    let stream = device.cuda_stream();
+                    let mut launch = stream.launch_builder(&func);
+                    launch.arg(&scores_in).arg(&rh_in).arg(&rw_in).arg(&keys_i).arg(&kh_i).arg(&kw_i).arg(&scale).arg(&has_bias).arg(&mut out);
+                    profile::kernel("kernel.sam_softmax", &Device::Cuda(device.clone()), || {
+                        // SAFETY: the arguments match `sam_bias_softmax`; `scores_in` and `out` hold
+                        // `total_rows × keys` floats, one block per row; with a bias, `rh_in` holds
+                        // `total_rows × kh` and `rw_in` `total_rows × kw` floats; each thread keeps at
+                        // most 16 values, as checked above, and the block fits its 1024 shared floats.
+                        unsafe { launch.launch(config) }?;
+                        Ok(())
+                    })?;
+                    Ok(Some(out))
+                })
+            })?;
+            Ok(found.map(|out| wrap(out, device, (heads, rows, keys))))
         })
     }
 
@@ -186,18 +274,40 @@ mod cuda {
         let Device::Cuda(_) = logits.device() else { return Ok(None) };
         let n = logits.elem_count();
         let Ok(n_i) = i32::try_from(n) else { return Ok(None) };
+        let blocks = n.div_ceil(PICK_PER_BLOCK).max(1);
+        let (per_block_i, blocks_i) = (PICK_PER_BLOCK as i32, blocks as i32);
         let logits = logits.contiguous()?;
         with_f32(&logits, |device, values| {
-            // SAFETY: the kernel writes the one element before it is read.
-            let mut out = unsafe { device.alloc::<i32>(1)? };
-            let func = device.get_or_load_custom_func("argmax_f32", MODULE, OPS_DECODE)?;
+            // SAFETY: every element is written by the kernels below before it is read.
+            let (mut block_value, mut block_index, mut out) =
+                unsafe { (device.alloc::<f32>(blocks)?, device.alloc::<i32>(blocks)?, device.alloc::<i32>(1)?) };
             let stream = device.cuda_stream();
+            let candle_device = Device::Cuda(device.clone());
+
+            let func = device.get_or_load_custom_func("argmax_blocks", MODULE, OPS_DECODE)?;
             let mut launch = stream.launch_builder(&func);
-            launch.arg(&values).arg(&n_i).arg(&mut out);
+            launch.arg(&values).arg(&n_i).arg(&per_block_i).arg(&mut block_value).arg(&mut block_index);
+            let config = LaunchConfig { grid_dim: (blocks as u32, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
+            profile::kernel("kernel.argmax", &candle_device, || {
+                // SAFETY: the arguments match `argmax_blocks`; `values` holds `n` floats, each of
+                // the `blocks` blocks reads its own `PICK_PER_BLOCK` of them and writes its slot of
+                // `block_value` and `block_index`, and each block has the threads its shared
+                // arrays are sized for.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
+
+            let func = device.get_or_load_custom_func("argmax_final", MODULE, OPS_DECODE)?;
+            let mut launch = stream.launch_builder(&func);
+            launch.arg(&block_value).arg(&block_index).arg(&blocks_i).arg(&mut out);
             let config = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
-            // SAFETY: the arguments match `argmax_f32`; `values` holds `n` floats, `out` one int,
-            // and the block has the 1024 threads its shared arrays are sized for.
-            unsafe { launch.launch(config) }?;
+            profile::kernel("kernel.argmax", &candle_device, || {
+                // SAFETY: the arguments match `argmax_final`; `block_value` and `block_index` hold
+                // `blocks` entries written above, `out` one int, and the block has the threads its
+                // shared arrays are sized for.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
             let picked = stream.clone_dtoh(&out)?;
             Ok(Some(picked.first().and_then(|&index| usize::try_from(index).ok())))
         })
@@ -254,6 +364,23 @@ mod tests {
         assert_eq!(greedy(&tied)?, Some(Some(2)));
         let none = Tensor::new(&[f32::NAN, f32::NEG_INFINITY], &device)?;
         assert_eq!(greedy(&none)?, Some(None));
+        Ok(())
+    }
+
+    /// The SAM softmax gives exactly the tensor path's bits, on a window and on a global grid.
+    #[test]
+    fn the_sam_softmax_matches_the_tensor_path_bit_for_bit() -> Result<()> {
+        let device = Device::new_cuda(0)?;
+        for (heads, rows, kh, kw) in [(3, 196, 14, 14), (2, 5, 128, 128)] {
+            let keys = kh * kw;
+            let raw = (Tensor::randn(0f32, 1.0, (heads, rows, keys), &device)? * 8.0)?;
+            let rh = Tensor::randn(0f32, 1.0, (heads, rows, kh), &device)?;
+            let rw = Tensor::randn(0f32, 1.0, (heads, rows, kw), &device)?;
+            let fused = sam_bias_softmax(&raw, Some((&rh, &rw)), 0.125)?.expect("these grids fit the kernel");
+            let bias = rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((heads, rows, keys))?;
+            let reference = candle_nn::ops::softmax(&raw.affine(0.125, 0.0)?.add(&bias)?, candle_core::D::Minus1)?;
+            assert_eq!(fused.flatten_all()?.to_vec1::<f32>()?, reference.flatten_all()?.to_vec1::<f32>()?);
+        }
         Ok(())
     }
 }
