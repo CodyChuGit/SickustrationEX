@@ -77,6 +77,8 @@ pub(crate) mod cuda {
     const MAX_TOPK: usize = 16;
     const PLAN_SLOTS: usize = 16;
     const CACHE_SLOTS: usize = 3;
+    /// Matches `PARTS`: the output and down projections are split in this many parts.
+    const PARTS: usize = 2;
     /// Floats of the attention work area: query, key, CHUNK scores, two partial mixes, two stats.
     const ATTENTION_WORK: usize = 2 * HEAD_DIM + CHUNK + 2 * HEAD_DIM + 2;
     /// Shared memory a block may use without opting in to more.
@@ -149,17 +151,19 @@ pub(crate) mod cuda {
         address(Some(&weight.reshape((1, hidden))?), 1, hidden)
     }
 
+    /// A projection weight's address, when it has no bias, its rows are a multiple of 8 values and
+    /// it starts 16-byte aligned, as the kernel's 16-byte reads need.
     fn linear_address(linear: &LinearWeights, rows: usize, cols: usize) -> Result<Option<u64>> {
-        if linear.bias.is_some() {
+        if linear.bias.is_some() || !cols.is_multiple_of(8) {
             return Ok(None);
         }
-        address(linear.weight.as_ref(), rows, cols)
+        Ok(address(linear.weight.as_ref(), rows, cols)?.filter(|at| at.is_multiple_of(16)))
     }
 
     /// Gate, up and down addresses and the width of a dense MLP.
     fn dense_addresses(mlp: &DenseMlpWeights, hidden: usize) -> Result<Option<([u64; 3], usize)>> {
         let inter = mlp.gate_proj.out_dim;
-        if !inter.is_multiple_of(4) || inter == 0 {
+        if !inter.is_multiple_of(8) || inter == 0 {
             return Ok(None);
         }
         let gate = linear_address(&mlp.gate_proj, inter, hidden)?;
@@ -191,8 +195,9 @@ pub(crate) mod cuda {
             && !cfg.use_mla
             && rope_dim.is_multiple_of(2)
             && rope_dim <= HEAD_DIM
-            && hidden.is_multiple_of(4)
-            && moe_inter.is_multiple_of(4)
+            && hidden.is_multiple_of(8)
+            && moe_inter.is_multiple_of(8)
+            && (heads * HEAD_DIM / PARTS).is_multiple_of(8)
             && topk <= MAX_TOPK
             && cfg.hidden_act == "silu"
             && cfg.scoring_func.as_deref().unwrap_or("softmax") == "softmax"
@@ -287,7 +292,10 @@ pub(crate) mod cuda {
         }
         let per_sm = func.occupancy_max_active_blocks_per_multiprocessor(THREADS, shared_bytes, None)?;
         let sms = device.cuda_stream().context().attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)?;
-        let blocks = per_sm.min(2) * u32::try_from(sms).unwrap_or(0);
+        // Blocks per SM: two unless `UNLIMITED_SVG_STEP_BLOCKS` asks for another number, at most
+        // what fits at once.
+        let wanted = std::env::var("UNLIMITED_SVG_STEP_BLOCKS").ok().and_then(|value| value.parse::<u32>().ok()).unwrap_or(2);
+        let blocks = per_sm.min(wanted.max(1)) * u32::try_from(sms).unwrap_or(0);
         if blocks == 0 {
             return Ok(None);
         }
@@ -393,9 +401,9 @@ pub(crate) mod cuda {
                 device.alloc::<f32>(3 * width)?,
                 device.alloc::<f32>(plan.heads * chunks * (HEAD_DIM + 2))?,
                 device.alloc::<f32>(width)?,
-                device.alloc::<f32>(hidden)?,
+                device.alloc::<f32>(PARTS * hidden)?,
                 device.alloc::<f32>(plan.widest_mlp.max(1))?,
-                device.alloc::<f32>(hidden)?,
+                device.alloc::<f32>(PARTS * hidden)?,
             )
         };
         let args = StepArgs {

@@ -52,9 +52,9 @@ struct StepArgs {
     float* qkv;       // 3 × width
     float* partial;   // heads × chunks × (HEAD_DIM + 2)
     float* mixed;     // width
-    float* attn_out;  // hidden
+    float* attn_out;  // PARTS × hidden
     float* h;         // the widest MLP hidden row
-    float* mlp_out;   // hidden
+    float* mlp_out;   // PARTS × hidden
     const float* cos;
     const float* sin;
     unsigned* barrier;  // 2 counters, zero between launches
@@ -75,6 +75,30 @@ struct StepArgs {
 };
 
 __device__ __forceinline__ float widen(uint16_t bits) { return __uint_as_float(static_cast<uint32_t>(bits) << 16); }
+
+// This lane's share of dot(row, x) over `n` values, eight bf16 weights (16 bytes) a read. `n` is
+// a multiple of 8 and `row` 16-byte aligned (checked on the host).
+__device__ __forceinline__ float dot8_lane(const uint16_t* row, const float* x, int n) {
+    const int lane = threadIdx.x & (WARP - 1);
+    float acc = 0.0f;
+#pragma unroll 2
+    for (int i = lane * 8; i < n; i += WARP * 8) {
+        const uint4 w = *reinterpret_cast<const uint4*>(row + i);
+        const float4 a = *reinterpret_cast<const float4*>(x + i);
+        const float4 b = *reinterpret_cast<const float4*>(x + i + 4);
+        acc += __uint_as_float(w.x << 16) * a.x + __uint_as_float(w.x & 0xffff0000u) * a.y;
+        acc += __uint_as_float(w.y << 16) * a.z + __uint_as_float(w.y & 0xffff0000u) * a.w;
+        acc += __uint_as_float(w.z << 16) * b.x + __uint_as_float(w.z & 0xffff0000u) * b.y;
+        acc += __uint_as_float(w.w << 16) * b.z + __uint_as_float(w.w & 0xffff0000u) * b.w;
+    }
+    return acc;
+}
+
+__device__ __forceinline__ float dot8(const uint16_t* row, const float* x, int n) { return warp_sum(dot8_lane(row, x, n)); }
+
+// Projections into `hidden` outputs are split in PARTS along their inputs, so twice as many
+// warps share them; the parts' sums are added where the result is read.
+#define PARTS 2
 
 template <typename T>
 __device__ __forceinline__ const T* ptr(uint64_t address) {
@@ -101,14 +125,17 @@ __device__ void grid_sync(unsigned* barrier) {
     __syncthreads();
 }
 
-// xs = RMSNorm(base + delta) × w, in this block's shared memory; `keep`, when given, gets
-// base + delta.
+// xs = RMSNorm(base + delta) × w, in this block's shared memory, where delta is the sum of its
+// PARTS parts; `keep`, when given, gets base + delta.
 __device__ void add_norm(const float* base, const float* delta, const uint16_t* w, const StepArgs& a, float* xs,
                          float* keep, float* scratch) {
     float acc = 0.0f;
     for (int i = threadIdx.x; i < a.hidden; i += blockDim.x) {
         float v = __ldcg(base + i);
-        if (delta) v += __ldcg(delta + i);
+        if (delta) {
+#pragma unroll
+            for (int p = 0; p < PARTS; ++p) v += __ldcg(delta + p * a.hidden + i);
+        }
         xs[i] = v;
         if (keep) keep[i] = v;
         acc += v * v;
@@ -315,7 +342,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
         // q, k and v projections.
         for (int r = global_warp; r < 3 * width; r += all_warps) {
             const uint16_t* w = ptr<uint16_t>(plan[PLAN_Q + r / width]) + (size_t)(r % width) * hidden;
-            const float v = row_dot(w, xs, hidden);
+            const float v = dot8(w, xs, hidden);
             if (lane == 0) a.qkv[r] = v;
         }
         grid_sync(a.barrier);
@@ -352,8 +379,11 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
         // Output projection.
         for (int i = threadIdx.x; i < width; i += blockDim.x) wide[i] = __ldcg(a.mixed + i);
         __syncthreads();
-        for (int r = global_warp; r < hidden; r += all_warps) {
-            const float v = row_dot(ptr<uint16_t>(plan[PLAN_O]) + (size_t)r * width, wide, width);
+        const int half_width = width / PARTS;
+        for (int r = global_warp; r < PARTS * hidden; r += all_warps) {
+            const int part = r / hidden;
+            const int row = r % hidden;
+            const float v = dot8(ptr<uint16_t>(plan[PLAN_O]) + (size_t)row * width + part * half_width, wide + part * half_width, half_width);
             if (lane == 0) a.attn_out[r] = v;
         }
         grid_sync(a.barrier);
@@ -388,8 +418,8 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
                 gate = ptr<uint16_t>(plan[PLAN_SHARED]) + at;
                 up = ptr<uint16_t>(plan[PLAN_SHARED + 1]) + at;
             }
-            float g = row_dot_lane(gate, xs, hidden);
-            float u = row_dot_lane(up, xs, hidden);
+            float g = dot8_lane(gate, xs, hidden);
+            float u = dot8_lane(up, xs, hidden);
             g = warp_sum(g);
             u = warp_sum(u);
             if (lane == 0) a.h[r] = g / (1.0f + expf(-g)) * u;
@@ -399,17 +429,30 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
         // Down projections, weighted by the routing, plus the shared experts.
         for (int i = threadIdx.x; i < rows; i += blockDim.x) wide[i] = __ldcg(a.h + i);
         __syncthreads();
-        for (int r = global_warp; r < hidden; r += all_warps) {
+        // The inputs (every chosen expert's row of h, then the shared experts') are split in
+        // PARTS ranges; a range boundary may fall inside an expert.
+        const int part_len = (rows / PARTS + 7) & ~7;
+        for (int r = global_warp; r < PARTS * hidden; r += all_warps) {
+            const int part = r / hidden;
+            const int row = r % hidden;
+            const int lo = part * part_len;
+            const int hi = min(rows, lo + part_len);
             float acc = 0.0f;
             if (!moe) {
-                acc = row_dot_lane(ptr<uint16_t>(plan[PLAN_DOWN]) + (size_t)r * inter, wide, inter);
+                if (lo < hi) acc = dot8_lane(ptr<uint16_t>(plan[PLAN_DOWN]) + (size_t)row * inter + lo, wide + lo, hi - lo);
             } else {
-                for (int k = 0; k < a.topk; ++k) {
-                    const uint16_t* down = ptr<uint16_t>(expert_table[2 * a.experts + route_idx[k]]) + (size_t)r * inter;
-                    acc += route_weight[k] * row_dot_lane(down, wide + (size_t)k * inter, inter);
-                }
-                if (shared_inter > 0) {
-                    acc += row_dot_lane(ptr<uint16_t>(plan[PLAN_SHARED + 2]) + (size_t)r * shared_inter, wide + routed_rows, shared_inter);
+                const int segments = a.topk + (shared_inter > 0 ? 1 : 0);
+                for (int k = 0; k < segments; ++k) {
+                    const bool routed = k < a.topk;
+                    const int start = k * inter;
+                    const int len = routed ? inter : shared_inter;
+                    const int from = max(lo, start);
+                    const int to = min(hi, start + len);
+                    if (from >= to) continue;
+                    const uint16_t* down = routed ? ptr<uint16_t>(expert_table[2 * a.experts + route_idx[k]]) + (size_t)row * inter
+                                                  : ptr<uint16_t>(plan[PLAN_SHARED + 2]) + (size_t)row * shared_inter;
+                    const float part_sum = dot8_lane(down + (from - start), wide + from, to - from);
+                    acc += routed ? route_weight[k] * part_sum : part_sum;
                 }
             }
             acc = warp_sum(acc);
@@ -420,6 +463,13 @@ extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs
     }
 
     if (writer) {
-        for (int i = threadIdx.x; i < hidden; i += blockDim.x) a.x_out[i] = __ldcg(base + i) + (delta ? __ldcg(delta + i) : 0.0f);
+        for (int i = threadIdx.x; i < hidden; i += blockDim.x) {
+            float v = __ldcg(base + i);
+            if (delta) {
+#pragma unroll
+                for (int p = 0; p < PARTS; ++p) v += __ldcg(delta + p * hidden + i);
+            }
+            a.x_out[i] = v;
+        }
     }
 }
