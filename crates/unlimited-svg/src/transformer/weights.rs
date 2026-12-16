@@ -195,6 +195,8 @@ impl TransformerBlockWeights {
 #[derive(Debug, Clone)]
 pub struct TransformerWeights {
     pub layers: Vec<TransformerBlockWeights>,
+    /// Our CUDA kernel's view of every layer, for one-token decode steps in one launch.
+    pub fused_step: crate::fused_step::FusedStep,
 }
 
 impl TransformerWeights {
@@ -206,7 +208,7 @@ impl TransformerWeights {
                 .with_context(|| format!("failed to load transformer layer `{layer_idx}`"))?;
             layers.push(layer);
         }
-        Ok(Self { layers })
+        Ok(Self { layers, fused_step: crate::fused_step::FusedStep::default() })
     }
 }
 

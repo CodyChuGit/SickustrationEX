@@ -140,6 +140,21 @@ impl KvCacheEntry {
         self.len
     }
 
+    /// Makes room for one more row, keeping the rows already written.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn reserve_next(&mut self) -> Result<()> {
+        self.reserve(self.len + 1)
+    }
+
+    /// Counts one more row as written: a kernel wrote it straight into the buffers, which
+    /// [`Self::reserve_next`] made room for.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn advance(&mut self) -> Result<()> {
+        ensure!(self.len < self.capacity(), "cache row {} written past its capacity {}", self.len, self.capacity());
+        self.len += 1;
+        Ok(())
+    }
+
     /// The whole key and value buffers, `[batch, heads, capacity, dim]`; rows past
     /// [`Self::seq_len`] are unused.
     #[cfg(feature = "cuda")]
@@ -327,6 +342,32 @@ impl DynamicCache {
     /// Ensure the underlying cache tracks at least `total_layers` entries.
     pub fn ensure_layers(&mut self, total_layers: usize) {
         self.layers.ensure_layers(total_layers);
+    }
+
+    /// The rows every one of the first `layers` layers holds, when they all hold the same.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn uniform_len(&self, layers: usize) -> Option<usize> {
+        let first = self.layers.get(0)?.seq_len();
+        (0..layers).all(|layer| self.layers.get(layer).is_some_and(|entry| entry.seq_len() == first)).then_some(first)
+    }
+
+    /// Makes room for one more row in each of the first `layers` layers.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn reserve_next(&mut self, layers: usize) -> Result<()> {
+        for entry in self.layers.entries_mut().iter_mut().take(layers).flatten() {
+            entry.reserve_next()?;
+        }
+        Ok(())
+    }
+
+    /// Counts the row a kernel wrote into each of the first `layers` layers.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn advance(&mut self, layers: usize) -> Result<()> {
+        for entry in self.layers.entries_mut().iter_mut().take(layers).flatten() {
+            entry.advance()?;
+        }
+        self.seq_len = self.layers.seq_len();
+        Ok(())
     }
 
     /// Borrow the underlying layer cache (e.g., for read-only access).

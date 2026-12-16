@@ -18,6 +18,7 @@ fn cuda() {
             "kernels/ops_decode.cu",
             "kernels/sam_softmax.cu",
             "kernels/sam_flash.cu",
+            "kernels/decode_step.cu",
         ])
         .arg("-std=c++17")
         .arg("-O3")

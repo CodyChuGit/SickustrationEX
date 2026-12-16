@@ -1,0 +1,425 @@
+// Every decoder layer of one decode step in a single launch.
+//
+// Run as separate kernels, a token took about 110 launches, and each small kernel spent much of
+// its time starting up and draining while the memory bus sat idle; the step ran at well under
+// half the speed the card can stream the weights. Here one cooperative launch keeps a block on
+// every SM for the whole step. The blocks share the work of each phase (projections, attention,
+// experts) and wait for each other at a grid-wide barrier between phases, about six times a
+// layer. Small sequential work (residual adds, RMSNorm, the expert routing) is done by every
+// block on its own copy, which is cheaper than another barrier.
+//
+// Data written by one block and read by another inside the launch is read with __ldcg, from L2,
+// because L1 is not kept coherent between SMs.
+//
+// The arithmetic is that of the separate kernels, but sums are taken in a different order, so
+// results can differ in the last bits; `UNLIMITED_SVG_EXACT=1` uses the separate kernels.
+//
+// Part of SickustrationEX (Apache-2.0).
+
+#include "common.cuh"
+
+// A layer's plan: PLAN_SLOTS 64-bit values, addresses or integers.
+#define PLAN_IN_NORM 0    // bf16 [hidden]
+#define PLAN_POST_NORM 1  // bf16 [hidden]
+#define PLAN_Q 2          // bf16 [width, hidden], then K and V
+#define PLAN_O 5          // bf16 [hidden, width]
+#define PLAN_MOE 6        // 0: dense MLP, 1: mixture of experts
+#define PLAN_GATE 7       // dense: bf16 gate [inter, hidden]; experts: bf16 router [experts, hidden]
+#define PLAN_UP 8         // dense: bf16 up [inter, hidden]
+#define PLAN_DOWN 9       // dense: bf16 down [hidden, inter]
+#define PLAN_INTER 10     // dense intermediate width
+#define PLAN_EXPERTS 11   // experts: address of every expert's gate, then up, then down address
+#define PLAN_SHARED 12    // experts: shared gate, up, down (bf16), then their width at 15
+#define PLAN_SHARED_INTER 15
+#define PLAN_SLOTS 16
+
+// A layer's cache: key buffer, value buffer (f32 [heads, capacity, head_dim]) and capacity.
+#define CACHE_SLOTS 3
+
+#define HEAD_DIM 128
+#define CHUNK 64
+#define KEYS_PER_WARP 8
+#define THREADS 256
+#define MAX_EXPERTS 256
+#define MAX_TOPK 16
+
+struct StepArgs {
+    const uint64_t* plans;
+    const uint64_t* caches;
+    float* resid;     // 2 × hidden: the residual stream, double-buffered
+    const float* x_in;
+    float* x_out;
+    float* qkv;       // 3 × width
+    float* partial;   // heads × chunks × (HEAD_DIM + 2)
+    float* mixed;     // width
+    float* attn_out;  // hidden
+    float* h;         // the widest MLP hidden row
+    float* mlp_out;   // hidden
+    const float* cos;
+    const float* sin;
+    unsigned* barrier;  // 2 counters, zero between launches
+    int layers;
+    int hidden;
+    int heads;
+    int rope_dim;
+    int past;
+    int chunks;
+    int experts;
+    int topk;
+    int moe_inter;
+    int norm_topk;
+    float routed_scale;
+    float eps;
+    float inv_n;
+    float inv_scale;
+};
+
+__device__ __forceinline__ float widen(uint16_t bits) { return __uint_as_float(static_cast<uint32_t>(bits) << 16); }
+
+template <typename T>
+__device__ __forceinline__ const T* ptr(uint64_t address) {
+    return reinterpret_cast<const T*>(address);
+}
+
+// Every block waits here until every block has arrived. The cooperative launch guarantees all
+// blocks are resident, so none waits on one that cannot run.
+__device__ void grid_sync(unsigned* barrier) {
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        volatile unsigned* generation = barrier + 1;
+        const unsigned seen = *generation;
+        __threadfence();
+        if (atomicAdd(barrier, 1u) == gridDim.x - 1) {
+            atomicExch(barrier, 0u);
+            __threadfence();
+            atomicAdd(barrier + 1, 1u);
+        } else {
+            while (*generation == seen) __nanosleep(20);
+        }
+        __threadfence();
+    }
+    __syncthreads();
+}
+
+// xs = RMSNorm(base + delta) × w, in this block's shared memory; `keep`, when given, gets
+// base + delta.
+__device__ void add_norm(const float* base, const float* delta, const uint16_t* w, const StepArgs& a, float* xs,
+                         float* keep, float* scratch) {
+    float acc = 0.0f;
+    for (int i = threadIdx.x; i < a.hidden; i += blockDim.x) {
+        float v = __ldcg(base + i);
+        if (delta) v += __ldcg(delta + i);
+        xs[i] = v;
+        if (keep) keep[i] = v;
+        acc += v * v;
+    }
+    const float total = block_reduce<false>(acc, scratch);
+    const float root = sqrtf(total * a.inv_n + a.eps);
+    for (int i = threadIdx.x; i < a.hidden; i += blockDim.x) xs[i] = xs[i] / root * widen(w[i]);
+    __syncthreads();
+}
+
+__device__ __forceinline__ float rope_at(const float* x, const float* cos, const float* sin, int d, int rope_dim) {
+    if (d >= rope_dim) return __ldcg(x + d);
+    const int half = rope_dim / 2;
+    const float rotated = d < half ? -__ldcg(x + d + half) : __ldcg(x + d - half);
+    return __ldcg(x + d) * cos[d] + rotated * sin[d];
+}
+
+// Softmax over the router's logits and greedy top-k, ties to the lower index; every block runs
+// this on its own copy.
+__device__ void route(const float* xs, const uint16_t* router, const StepArgs& a, float* logits, int* idx, float* weight) {
+    const int lane = threadIdx.x & (WARP - 1);
+    const int warp = threadIdx.x / WARP;
+    const int warps = blockDim.x / WARP;
+    for (int e = warp; e < a.experts; e += warps) {
+        const float logit = row_dot(router + (size_t)e * a.hidden, xs, a.hidden);
+        if (lane == 0) logits[e] = logit;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        float m = NEG_INF;
+        for (int e = lane; e < a.experts; e += WARP) m = fmaxf(m, logits[e]);
+        m = warp_max(m);
+        float sum = 0.0f;
+        for (int e = lane; e < a.experts; e += WARP) {
+            const float v = expf(logits[e] - m);
+            logits[e] = v;
+            sum += v;
+        }
+        sum = warp_sum(sum);
+        for (int e = lane; e < a.experts; e += WARP) logits[e] /= sum;
+        __syncwarp();
+        float picked = 0.0f;
+        for (int k = 0; k < a.topk; ++k) {
+            float best_value = -1.0f;
+            int best = -1;
+            for (int e = lane; e < a.experts; e += WARP) {
+                const float v = logits[e];
+                if (v >= 0.0f && (best < 0 || v > best_value)) {
+                    best_value = v;
+                    best = e;
+                }
+            }
+            for (int offset = WARP / 2; offset > 0; offset >>= 1) {
+                const float other_value = __shfl_xor_sync(0xffffffffu, best_value, offset);
+                const int other = __shfl_xor_sync(0xffffffffu, best, offset);
+                if (other >= 0 && (best < 0 || other_value > best_value || (other_value == best_value && other < best))) {
+                    best_value = other_value;
+                    best = other;
+                }
+            }
+            if (lane == 0) {
+                idx[k] = best;
+                weight[k] = best_value;
+                picked += best_value;
+                logits[best] = -1.0f;
+            }
+            __syncwarp();
+        }
+        if (lane == 0) {
+            for (int k = 0; k < a.topk; ++k) {
+                float w = weight[k];
+                if (a.norm_topk && a.topk > 1) w /= picked + 1e-20f;
+                weight[k] = w * a.routed_scale;
+            }
+        }
+    }
+    __syncthreads();
+}
+
+// One (head, chunk) of split attention for the whole block: scores CHUNK cached positions and
+// writes their max, sum of exponentials and value mix. Chunk 0 also stores the token's rotated
+// key and its value in the cache.
+__device__ void attend_chunk(const StepArgs& a, int head, int chunk, float* cache_k, float* cache_v, int cap, float* work) {
+    float* q = work;
+    float* k = work + HEAD_DIM;
+    float* s = work + 2 * HEAD_DIM;           // CHUNK
+    float* mix = work + 2 * HEAD_DIM + CHUNK;  // 2 × HEAD_DIM
+    float* stats = mix + 2 * HEAD_DIM;          // max, sum
+    const int width = a.heads * HEAD_DIM;
+    const float* q_in = a.qkv + head * HEAD_DIM;
+    const float* k_in = a.qkv + width + head * HEAD_DIM;
+    const float* v_in = a.qkv + 2 * width + head * HEAD_DIM;
+    const int tid = threadIdx.x;
+    if (tid < HEAD_DIM) {
+        q[tid] = rope_at(q_in, a.cos, a.sin, tid, a.rope_dim);
+        k[tid] = rope_at(k_in, a.cos, a.sin, tid, a.rope_dim);
+        if (chunk == 0) {
+            const size_t row = ((size_t)head * cap + a.past) * HEAD_DIM + tid;
+            cache_k[row] = k[tid];
+            cache_v[row] = __ldcg(v_in + tid);
+        }
+    }
+    __syncthreads();
+
+    const int len = a.past + 1;
+    const int start = chunk * CHUNK;
+    const int count = min(CHUNK, len - start);
+    const int lane = tid & (WARP - 1);
+    const int warp = tid / WARP;
+    const float4 q4 = reinterpret_cast<const float4*>(q)[lane];
+    float dots[KEYS_PER_WARP];
+#pragma unroll
+    for (int r = 0; r < KEYS_PER_WARP; ++r) {
+        const int i = warp * KEYS_PER_WARP + r;
+        const int t = start + i;
+        float acc = 0.0f;
+        if (i < count) {
+            const float4* key = reinterpret_cast<const float4*>(t < a.past ? cache_k + ((size_t)head * cap + t) * HEAD_DIM : k);
+            const float4 b = key[lane];
+            acc = q4.x * b.x + q4.y * b.y + q4.z * b.z + q4.w * b.w;
+        }
+        dots[r] = acc;
+    }
+#pragma unroll
+    for (int r = 0; r < KEYS_PER_WARP; ++r) {
+        const float dot = warp_sum(dots[r]);
+        const int i = warp * KEYS_PER_WARP + r;
+        if (lane == 0 && i < count) s[i] = dot * a.inv_scale;
+    }
+    __syncthreads();
+
+    if (warp == 0) {
+        const float s0 = lane < count ? s[lane] : NEG_INF;
+        const float s1 = lane + WARP < count ? s[lane + WARP] : NEG_INF;
+        const float m = warp_max(fmaxf(s0, s1));
+        const float e0 = lane < count ? __expf(s0 - m) : 0.0f;
+        const float e1 = lane + WARP < count ? __expf(s1 - m) : 0.0f;
+        const float sum = warp_sum(e0 + e1);
+        s[lane] = e0;
+        s[lane + WARP] = e1;
+        if (lane == 0) {
+            stats[0] = m;
+            stats[1] = sum;
+        }
+    }
+    __syncthreads();
+
+    const int d = tid & (HEAD_DIM - 1);
+    const int part = tid / HEAD_DIM;
+    const int first = part * (CHUNK / 2);
+    const int last = min(first + CHUNK / 2, count);
+    float acc = 0.0f;
+#pragma unroll 8
+    for (int i = first; i < last; ++i) {
+        const int t = start + i;
+        acc += s[i] * (t < a.past ? cache_v[((size_t)head * cap + t) * HEAD_DIM + d] : __ldcg(v_in + d));
+    }
+    mix[part * HEAD_DIM + d] = acc;
+    __syncthreads();
+    if (tid < HEAD_DIM) {
+        float* out = a.partial + ((size_t)head * a.chunks + chunk) * (HEAD_DIM + 2);
+        out[tid] = mix[tid] + mix[HEAD_DIM + tid];
+        if (tid == 0) {
+            out[HEAD_DIM] = stats[0];
+            out[HEAD_DIM + 1] = stats[1];
+        }
+    }
+    __syncthreads();
+}
+
+// Grid: every SM's share of resident blocks (cooperative launch), THREADS threads, dynamic
+// shared memory (hidden + widest) floats, where widest is the largest of width, the widest MLP
+// hidden row and the attention work area.
+extern "C" __global__ void __launch_bounds__(THREADS) decode_step(const StepArgs a) {
+    extern __shared__ float shared[];
+    float* xs = shared;
+    float* wide = shared + a.hidden;
+    __shared__ float scratch[WARP];
+    __shared__ float logits[MAX_EXPERTS];
+    __shared__ int route_idx[MAX_TOPK];
+    __shared__ float route_weight[MAX_TOPK];
+
+    const int lane = threadIdx.x & (WARP - 1);
+    const int warps = blockDim.x / WARP;
+    const int global_warp = blockIdx.x * warps + threadIdx.x / WARP;
+    const int all_warps = gridDim.x * warps;
+    const int hidden = a.hidden;
+    const int width = a.heads * HEAD_DIM;
+    const bool writer = blockIdx.x == 0;
+
+    const float* base = a.x_in;
+    const float* delta = nullptr;
+    int next = 0;
+    for (int layer = 0; layer < a.layers; ++layer) {
+        const uint64_t* plan = a.plans + (size_t)layer * PLAN_SLOTS;
+        const uint64_t* cache = a.caches + (size_t)layer * CACHE_SLOTS;
+
+        // The residual so far and the input norm; block 0 keeps the residual.
+        float* keep = a.resid + next * hidden;
+        add_norm(base, delta, ptr<uint16_t>(plan[PLAN_IN_NORM]), a, xs, writer ? keep : nullptr, scratch);
+        base = keep;
+        next ^= 1;
+
+        // q, k and v projections.
+        for (int r = global_warp; r < 3 * width; r += all_warps) {
+            const uint16_t* w = ptr<uint16_t>(plan[PLAN_Q + r / width]) + (size_t)(r % width) * hidden;
+            const float v = row_dot(w, xs, hidden);
+            if (lane == 0) a.qkv[r] = v;
+        }
+        grid_sync(a.barrier);
+
+        // Split attention over (head, chunk).
+        float* cache_k = reinterpret_cast<float*>(cache[0]);
+        float* cache_v = reinterpret_cast<float*>(cache[1]);
+        const int cap = (int)cache[2];
+        for (int item = blockIdx.x; item < a.heads * a.chunks; item += gridDim.x) {
+            attend_chunk(a, item / a.chunks, item % a.chunks, cache_k, cache_v, cap, wide);
+        }
+        grid_sync(a.barrier);
+
+        // Merge each head's chunks.
+        for (int head = blockIdx.x; head < a.heads; head += gridDim.x) {
+            const int d = threadIdx.x;
+            if (d < HEAD_DIM) {
+                const float* p = a.partial + (size_t)head * a.chunks * (HEAD_DIM + 2);
+                float m = NEG_INF;
+                for (int c = 0; c < a.chunks; ++c) m = fmaxf(m, __ldcg(p + c * (HEAD_DIM + 2) + HEAD_DIM));
+                float total = 0.0f;
+                float merged = 0.0f;
+                for (int c = 0; c < a.chunks; ++c) {
+                    const float* row = p + c * (HEAD_DIM + 2);
+                    const float scale = expf(__ldcg(row + HEAD_DIM) - m);
+                    total += __ldcg(row + HEAD_DIM + 1) * scale;
+                    merged += __ldcg(row + d) * scale;
+                }
+                a.mixed[head * HEAD_DIM + d] = merged / total;
+            }
+        }
+        grid_sync(a.barrier);
+
+        // Output projection.
+        for (int i = threadIdx.x; i < width; i += blockDim.x) wide[i] = __ldcg(a.mixed + i);
+        __syncthreads();
+        for (int r = global_warp; r < hidden; r += all_warps) {
+            const float v = row_dot(ptr<uint16_t>(plan[PLAN_O]) + (size_t)r * width, wide, width);
+            if (lane == 0) a.attn_out[r] = v;
+        }
+        grid_sync(a.barrier);
+
+        // Residual add and the post-attention norm; then the expert routing.
+        keep = a.resid + next * hidden;
+        add_norm(base, a.attn_out, ptr<uint16_t>(plan[PLAN_POST_NORM]), a, xs, writer ? keep : nullptr, scratch);
+        base = keep;
+        next ^= 1;
+        const bool moe = plan[PLAN_MOE] != 0;
+        const uint64_t* expert_table = ptr<uint64_t>(plan[PLAN_EXPERTS]);
+        const int shared_inter = (int)plan[PLAN_SHARED_INTER];
+        if (moe) route(xs, ptr<uint16_t>(plan[PLAN_GATE]), a, logits, route_idx, route_weight);
+
+        // Gate and up projections and their SiLU product.
+        const int inter = moe ? a.moe_inter : (int)plan[PLAN_INTER];
+        const int routed_rows = moe ? a.topk * inter : 0;
+        const int rows = moe ? routed_rows + shared_inter : inter;
+        for (int r = global_warp; r < rows; r += all_warps) {
+            const uint16_t* gate;
+            const uint16_t* up;
+            if (!moe) {
+                gate = ptr<uint16_t>(plan[PLAN_GATE]) + (size_t)r * hidden;
+                up = ptr<uint16_t>(plan[PLAN_UP]) + (size_t)r * hidden;
+            } else if (r < routed_rows) {
+                const int expert = route_idx[r / inter];
+                const size_t at = (size_t)(r % inter) * hidden;
+                gate = ptr<uint16_t>(expert_table[expert]) + at;
+                up = ptr<uint16_t>(expert_table[a.experts + expert]) + at;
+            } else {
+                const size_t at = (size_t)(r - routed_rows) * hidden;
+                gate = ptr<uint16_t>(plan[PLAN_SHARED]) + at;
+                up = ptr<uint16_t>(plan[PLAN_SHARED + 1]) + at;
+            }
+            float g = row_dot_lane(gate, xs, hidden);
+            float u = row_dot_lane(up, xs, hidden);
+            g = warp_sum(g);
+            u = warp_sum(u);
+            if (lane == 0) a.h[r] = g / (1.0f + expf(-g)) * u;
+        }
+        grid_sync(a.barrier);
+
+        // Down projections, weighted by the routing, plus the shared experts.
+        for (int i = threadIdx.x; i < rows; i += blockDim.x) wide[i] = __ldcg(a.h + i);
+        __syncthreads();
+        for (int r = global_warp; r < hidden; r += all_warps) {
+            float acc = 0.0f;
+            if (!moe) {
+                acc = row_dot_lane(ptr<uint16_t>(plan[PLAN_DOWN]) + (size_t)r * inter, wide, inter);
+            } else {
+                for (int k = 0; k < a.topk; ++k) {
+                    const uint16_t* down = ptr<uint16_t>(expert_table[2 * a.experts + route_idx[k]]) + (size_t)r * inter;
+                    acc += route_weight[k] * row_dot_lane(down, wide + (size_t)k * inter, inter);
+                }
+                if (shared_inter > 0) {
+                    acc += row_dot_lane(ptr<uint16_t>(plan[PLAN_SHARED + 2]) + (size_t)r * shared_inter, wide + routed_rows, shared_inter);
+                }
+            }
+            acc = warp_sum(acc);
+            if (lane == 0) a.mlp_out[r] = acc;
+        }
+        grid_sync(a.barrier);
+        delta = a.mlp_out;
+    }
+
+    if (writer) {
+        for (int i = threadIdx.x; i < hidden; i += blockDim.x) a.x_out[i] = __ldcg(base + i) + (delta ? __ldcg(delta + i) : 0.0f);
+    }
+}
