@@ -73,13 +73,15 @@ mod cuda {
     const WARPS: u32 = THREADS / 32;
     const SHARED_LIMIT: usize = 48 * 1024;
     /// Cached positions per block of `attn_partial`; matches `CHUNK` in the kernel.
-    const CHUNK: usize = 64;
+    const CHUNK: usize = 32;
 
     pub(super) struct Table {
         /// The q, k and v projection weights.
         qkv: CudaSlice<u64>,
         /// The output projection weight.
         o: CudaSlice<u64>,
+        /// One counter per head for `attn_partial` to find its last block; zero between launches.
+        done: CudaSlice<i32>,
         heads: usize,
         head_dim: usize,
         rope_dim: usize,
@@ -124,7 +126,14 @@ mod cuda {
             return Ok(None);
         }
         let Some(o) = address(weights.o_proj.weight.as_ref(), hidden, width)? else { return Ok(None) };
-        Ok(Some(Table { qkv: device.clone_htod(&qkv)?, o: device.clone_htod(&[o])?, heads, head_dim, rope_dim }))
+        Ok(Some(Table {
+            qkv: device.clone_htod(&qkv)?,
+            o: device.clone_htod(&[o])?,
+            done: device.alloc_zeros::<i32>(heads)?,
+            heads,
+            head_dim,
+            rope_dim,
+        }))
     }
 
     /// The f32 slice behind a tensor and the offset of its first element, if it is a CUDA f32
@@ -204,7 +213,6 @@ mod cuda {
 
         let stream = device.cuda_stream();
         let chunks = (past + 1).div_ceil(CHUNK);
-        let chunks_i = chunks as i32;
         // SAFETY: every element of these buffers is written by the kernels below before it is read.
         let (mut qkv, mut partial, mut k_out, mut v_out, mut mixed, mut out) = unsafe {
             (
@@ -243,7 +251,16 @@ mod cuda {
             Some((k, v)) => launch.arg(k).arg(v),
             None => launch.arg(&qkv).arg(&qkv),
         };
-        launch.arg(&past_i).arg(&capacity_i).arg(&heads_i).arg(&inv_scale).arg(&mut partial).arg(&mut k_out).arg(&mut v_out);
+        launch
+            .arg(&past_i)
+            .arg(&capacity_i)
+            .arg(&heads_i)
+            .arg(&inv_scale)
+            .arg(&mut partial)
+            .arg(&mut k_out)
+            .arg(&mut v_out)
+            .arg(&table.done)
+            .arg(&mut mixed);
         let config = LaunchConfig {
             grid_dim: (heads as u32, chunks as u32, 1),
             block_dim: (head_dim as u32, 1, 1),
@@ -253,18 +270,8 @@ mod cuda {
             // SAFETY: arguments match `attn_partial`; the cache buffers are `heads × capacity ×
             // head_dim` f32 with `past` rows written (with no cache `past` is 0 and they are never
             // read), `cos_in`/`sin_in` hold `rope_dim` floats, `partial` holds `heads × chunks ×
-            // (head_dim + 2)` floats, `k_out`/`v_out` hold `width`, and the shared memory fits.
-            unsafe { launch.launch(config) }?;
-            Ok(())
-        })?;
-
-        let combine = device.get_or_load_custom_func("attn_combine", MODULE, ATTN_DECODE)?;
-        let mut launch = stream.launch_builder(&combine);
-        launch.arg(&partial).arg(&chunks_i).arg(&mut mixed);
-        let config = LaunchConfig { grid_dim: (heads as u32, 1, 1), block_dim: (head_dim as u32, 1, 1), shared_mem_bytes: 0 };
-        profile::kernel("kernel.attn_combine", x.device(), || {
-            // SAFETY: arguments match `attn_combine`; `partial` was filled for every chunk of every
-            // head above, and `mixed` holds `width` floats.
+            // (head_dim + 2)` floats, `k_out`/`v_out`/`mixed` hold `width`, `table.done` holds one
+            // zeroed counter per head that the kernel leaves zeroed, and the shared memory fits.
             unsafe { launch.launch(config) }?;
             Ok(())
         })?;
