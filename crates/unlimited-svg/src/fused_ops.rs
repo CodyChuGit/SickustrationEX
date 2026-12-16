@@ -99,8 +99,10 @@ mod cuda {
     const THREADS: u32 = 256;
     const WARPS: u32 = THREADS / 32;
     const SHARED_LIMIT: usize = 48 * 1024;
-    /// Threads of `argmax_f32`; matches its shared arrays.
-    const PICK_THREADS: u32 = 1024;
+    /// Threads of each argmax block; matches `ARGMAX_THREADS` in the kernel.
+    const PICK_THREADS: u32 = 256;
+    /// Logits each first-pass argmax block looks at.
+    const PICK_PER_BLOCK: usize = 4096;
 
     /// The f32 elements of a contiguous CUDA tensor, run through `work` with its device.
     fn with_f32<T>(x: &Tensor, work: impl FnOnce(&CudaDevice, CudaView<'_, f32>) -> Result<Option<T>>) -> Result<Option<T>> {
@@ -272,18 +274,37 @@ mod cuda {
         let Device::Cuda(_) = logits.device() else { return Ok(None) };
         let n = logits.elem_count();
         let Ok(n_i) = i32::try_from(n) else { return Ok(None) };
+        let blocks = n.div_ceil(PICK_PER_BLOCK).max(1);
+        let (per_block_i, blocks_i) = (PICK_PER_BLOCK as i32, blocks as i32);
         let logits = logits.contiguous()?;
         with_f32(&logits, |device, values| {
-            // SAFETY: the kernel writes the one element before it is read.
-            let mut out = unsafe { device.alloc::<i32>(1)? };
-            let func = device.get_or_load_custom_func("argmax_f32", MODULE, OPS_DECODE)?;
+            // SAFETY: every element is written by the kernels below before it is read.
+            let (mut block_value, mut block_index, mut out) =
+                unsafe { (device.alloc::<f32>(blocks)?, device.alloc::<i32>(blocks)?, device.alloc::<i32>(1)?) };
             let stream = device.cuda_stream();
+            let candle_device = Device::Cuda(device.clone());
+
+            let func = device.get_or_load_custom_func("argmax_blocks", MODULE, OPS_DECODE)?;
             let mut launch = stream.launch_builder(&func);
-            launch.arg(&values).arg(&n_i).arg(&mut out);
+            launch.arg(&values).arg(&n_i).arg(&per_block_i).arg(&mut block_value).arg(&mut block_index);
+            let config = LaunchConfig { grid_dim: (blocks as u32, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
+            profile::kernel("kernel.argmax", &candle_device, || {
+                // SAFETY: the arguments match `argmax_blocks`; `values` holds `n` floats, each of
+                // the `blocks` blocks reads its own `PICK_PER_BLOCK` of them and writes its slot of
+                // `block_value` and `block_index`, and each block has the threads its shared
+                // arrays are sized for.
+                unsafe { launch.launch(config) }?;
+                Ok(())
+            })?;
+
+            let func = device.get_or_load_custom_func("argmax_final", MODULE, OPS_DECODE)?;
+            let mut launch = stream.launch_builder(&func);
+            launch.arg(&block_value).arg(&block_index).arg(&blocks_i).arg(&mut out);
             let config = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (PICK_THREADS, 1, 1), shared_mem_bytes: 0 };
-            profile::kernel("kernel.argmax", &Device::Cuda(device.clone()), || {
-                // SAFETY: the arguments match `argmax_f32`; `values` holds `n` floats, `out` one int,
-                // and the block has the 1024 threads its shared arrays are sized for.
+            profile::kernel("kernel.argmax", &candle_device, || {
+                // SAFETY: the arguments match `argmax_final`; `block_value` and `block_index` hold
+                // `blocks` entries written above, `out` one int, and the block has the threads its
+                // shared arrays are sized for.
                 unsafe { launch.launch(config) }?;
                 Ok(())
             })?;
