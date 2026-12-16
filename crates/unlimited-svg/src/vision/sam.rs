@@ -801,13 +801,25 @@ fn attend(
         while r0 < seq {
             let rn = rows_per_step.min(seq - r0);
             let qs = q.narrow(0, h0, hn)?.narrow(1, r0, rn)?.contiguous()?;
-            let mut scores = qs.matmul(&kt)?.affine(scale, 0.0)?; // (hn, rn, S)
-            if let Some((rel_h, rel_w)) = &bias {
-                let rh = rel_h.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(3)?; // (hn, rn, k_h, 1)
-                let rw = rel_w.narrow(0, h0, hn)?.narrow(1, r0, rn)?.unsqueeze(2)?; // (hn, rn, 1, k_w)
-                scores = scores.add(&rh.broadcast_add(&rw)?.reshape((hn, rn, seq))?)?;
-            }
-            rows.push(softmax(&scores, D::Minus1)?.matmul(&vs)?);
+            let raw = qs.matmul(&kt)?; // (hn, rn, S)
+            let halves = match &bias {
+                Some((rel_h, rel_w)) => Some((rel_h.narrow(0, h0, hn)?.narrow(1, r0, rn)?, rel_w.narrow(0, h0, hn)?.narrow(1, r0, rn)?)),
+                None => None,
+            };
+            // Our kernel does the scale, the bias and the softmax in one pass, to the same bits.
+            let fused = crate::fused_ops::sam_bias_softmax(&raw, halves.as_ref().map(|(rh, rw)| (rh, rw)), scale as f32)?;
+            let probs = match fused {
+                Some(probs) => probs,
+                None => {
+                    let mut scores = raw.affine(scale, 0.0)?;
+                    if let Some((rh, rw)) = &halves {
+                        let bias = rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((hn, rn, seq))?; // (hn, rn, k_h, k_w) flat
+                        scores = scores.add(&bias)?;
+                    }
+                    softmax(&scores, D::Minus1)?
+                }
+            };
+            rows.push(probs.matmul(&vs)?);
             r0 += rn;
         }
         groups.push(Tensor::cat(&rows, 1)?);

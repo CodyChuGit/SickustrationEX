@@ -1,5 +1,6 @@
 //! Our own CUDA kernels for the small steps of decoding around the layers: RMSNorm with its
-//! residual add, the vocabulary projection and the greedy pick of the next token.
+//! residual add, the vocabulary projection and the greedy pick of the next token; and for the
+//! SAM image encoder's attention softmax (`kernels/sam_softmax.cu`).
 //!
 //! Each RMSNorm was a weight cast and six tensor launches, three times a layer, which made the
 //! norms the largest stage of a token once attention and the experts ran fused. The greedy pick
@@ -63,11 +64,33 @@ pub fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
     }
 }
 
+/// The SAM encoder's attention probabilities: `softmax(scores × scale + bias)` over the last
+/// dimension of f32 `scores` (heads, rows, keys) on the GPU, where `bias` gives the relative
+/// position halves (heads, rows, kh) and (heads, rows, kw) with keys = kh × kw. Bit for bit what
+/// the tensor path gives; `None` when the kernel does not apply.
+pub fn sam_bias_softmax(scores: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+    if !crate::fused_moe::wanted() {
+        return Ok(None);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        cuda::sam_bias_softmax(scores, bias, scale)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (scores, bias, scale);
+        Ok(None)
+    }
+}
+
 #[cfg(feature = "cuda")]
 #[allow(unsafe_code)]
 mod cuda {
     use super::{Result, Tensor};
-    use crate::fused_moe::cuda::{address, ptx::OPS_DECODE};
+    use crate::fused_moe::cuda::{
+        address,
+        ptx::{OPS_DECODE, SAM_SOFTMAX},
+    };
     use candle_core::cuda_backend::cudarc::driver::{CudaSlice, CudaView, LaunchConfig, PushKernelArg};
     use candle_core::{CudaDevice, CudaStorage, DType, Device, Shape, Storage, op::BackpropOp};
 
@@ -182,6 +205,56 @@ mod cuda {
         })
     }
 
+    /// Values the kernel keeps per thread; matches `MAX_PER_THREAD` in `sam_softmax.cu`.
+    const SOFTMAX_PER_THREAD: usize = 16;
+
+    pub(super) fn sam_bias_softmax(scores: &Tensor, bias: Option<(&Tensor, &Tensor)>, scale: f32) -> Result<Option<Tensor>> {
+        let Device::Cuda(_) = scores.device() else { return Ok(None) };
+        let (heads, rows, keys) = scores.dims3()?;
+        // Candle's sum runs on the smallest power of two at least min(1024, keys) threads.
+        let threads = keys.min(1024).next_power_of_two();
+        if keys == 0 || keys > threads * SOFTMAX_PER_THREAD {
+            return Ok(None);
+        }
+        let (rh, rw, kh, kw) = match bias {
+            Some((rh, rw)) => {
+                let (bh, br, kh) = rh.dims3()?;
+                let (wh, wr, kw) = rw.dims3()?;
+                if (bh, br, wh, wr) != (heads, rows, heads, rows) || kh * kw != keys || rh.dtype() != rw.dtype() {
+                    return Ok(None);
+                }
+                (Some(rh.contiguous()?), Some(rw.contiguous()?), kh, kw)
+            }
+            None => (None, None, 1, keys),
+        };
+        let scores = scores.contiguous()?;
+        let total_rows = heads * rows;
+        let (keys_i, kh_i, kw_i, has_bias) = (keys as i32, kh as i32, kw as i32, i32::from(rh.is_some()));
+        let config = LaunchConfig { grid_dim: (total_rows as u32, 1, 1), block_dim: (threads as u32, 1, 1), shared_mem_bytes: 0 };
+        with_f32(&scores, |device, scores_in| {
+            // Without a bias the kernel never reads `rh` or `rw`; the scores stand in for them.
+            let rh = rh.as_ref().unwrap_or(&scores);
+            let rw = rw.as_ref().unwrap_or(&scores);
+            let found = with_f32(rh, |_, rh_in| {
+                with_f32(rw, |_, rw_in| {
+                    // SAFETY: every element is written by the kernel below before it is read.
+                    let mut out = unsafe { device.alloc::<f32>(total_rows * keys)? };
+                    let func = device.get_or_load_custom_func("sam_bias_softmax", "unlimited_svg_sam_softmax", SAM_SOFTMAX)?;
+                    let stream = device.cuda_stream();
+                    let mut launch = stream.launch_builder(&func);
+                    launch.arg(&scores_in).arg(&rh_in).arg(&rw_in).arg(&keys_i).arg(&kh_i).arg(&kw_i).arg(&scale).arg(&has_bias).arg(&mut out);
+                    // SAFETY: the arguments match `sam_bias_softmax`; `scores_in` and `out` hold
+                    // `total_rows × keys` floats, one block per row; with a bias, `rh_in` holds
+                    // `total_rows × kh` and `rw_in` `total_rows × kw` floats; each thread keeps at
+                    // most 16 values, as checked above, and the block fits its 1024 shared floats.
+                    unsafe { launch.launch(config) }?;
+                    Ok(Some(out))
+                })
+            })?;
+            Ok(found.map(|out| wrap(out, device, (heads, rows, keys))))
+        })
+    }
+
     pub(super) fn greedy(logits: &Tensor) -> Result<Option<Option<usize>>> {
         let Device::Cuda(_) = logits.device() else { return Ok(None) };
         let n = logits.elem_count();
@@ -254,6 +327,23 @@ mod tests {
         assert_eq!(greedy(&tied)?, Some(Some(2)));
         let none = Tensor::new(&[f32::NAN, f32::NEG_INFINITY], &device)?;
         assert_eq!(greedy(&none)?, Some(None));
+        Ok(())
+    }
+
+    /// The SAM softmax gives exactly the tensor path's bits, on a window and on a global grid.
+    #[test]
+    fn the_sam_softmax_matches_the_tensor_path_bit_for_bit() -> Result<()> {
+        let device = Device::new_cuda(0)?;
+        for (heads, rows, kh, kw) in [(3, 196, 14, 14), (2, 5, 128, 128)] {
+            let keys = kh * kw;
+            let raw = (Tensor::randn(0f32, 1.0, (heads, rows, keys), &device)? * 8.0)?;
+            let rh = Tensor::randn(0f32, 1.0, (heads, rows, kh), &device)?;
+            let rw = Tensor::randn(0f32, 1.0, (heads, rows, kw), &device)?;
+            let fused = sam_bias_softmax(&raw, Some((&rh, &rw)), 0.125)?.expect("these grids fit the kernel");
+            let bias = rh.unsqueeze(3)?.broadcast_add(&rw.unsqueeze(2)?)?.reshape((heads, rows, keys))?;
+            let reference = candle_nn::ops::softmax(&raw.affine(0.125, 0.0)?.add(&bias)?, candle_core::D::Minus1)?;
+            assert_eq!(fused.flatten_all()?.to_vec1::<f32>()?, reference.flatten_all()?.to_vec1::<f32>()?);
+        }
         Ok(())
     }
 }
